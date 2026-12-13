@@ -1,11 +1,16 @@
 # Builds the VPX Migrator for Windows and offers the .exe for download
 # (Actions -> the run -> Artifacts). Runs on every push to master, on pull requests,
 # and by hand (Actions -> "Windows-Build" -> "Run workflow").
+#
+# A release: push a tag "v<version>" (the version of Cargo.toml) as an annotated tag;
+# its message becomes the text of the release, the .exe is attached to it.
+#     git tag -a v0.4.0 -m "..."   then   git push origin v0.4.0
 name: Windows-Build
 
 on:
   push:
     branches: [master]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -15,6 +20,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      # only used for a release (a tag); else the build only reads
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -43,3 +51,20 @@ jobs:
           name: vpx_migrator-${{ steps.version.outputs.version }}-windows-x64
           path: target/release/vpx_migrator.exe
           if-no-files-found: error
+
+      - name: Release erstellen
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ($env:TAG -ne "v$env:VERSION") {
+            throw "Tag $env:TAG passt nicht zur Version $env:VERSION in Cargo.toml"
+          }
+          # the message of the annotated tag is the text of the release
+          git fetch --force origin "refs/tags/${env:TAG}:refs/tags/${env:TAG}"
+          $exe = "vpx_migrator-$env:VERSION-windows-x64.exe"
+          Copy-Item target/release/vpx_migrator.exe $exe
+          gh release create $env:TAG $exe --title "VPX Migrator $env:VERSION" --notes-from-tag --verify-tag
