@@ -30,6 +30,8 @@ enum ScanMsg {
     Target(u64, Result<Target, String>),
     Media(u64, Result<MediaIndex, String>),
     PinMame(u64, Result<PinMame, String>),
+    /// What is new in the source of migrated tables: table (lower case) -> changes
+    Updates(u64, HashMap<String, Vec<String>>),
 }
 
 /// A background reading of something a path of the configuration points to
@@ -134,8 +136,16 @@ struct App {
     pending: Option<Pending>,
     /// Opened folders of the target list
     expanded: std::collections::HashSet<PathBuf>,
+    /// Migrated tables with something new in the source: table name (lower case) -> what
+    updates: HashMap<String, Vec<String>>,
+    /// Something changed that can change 'updates'
+    updates_dirty: bool,
+    updates_gen: u64,
+    /// The switches 'updates' were made with
+    updates_opts: plan::Options,
     log: Vec<(Color32, String)>,
     logo: Option<egui::TextureHandle>,
+    ctx: egui::Context,
 }
 
 fn config_file() -> Option<PathBuf> {
@@ -195,8 +205,13 @@ impl App {
             outstanding: 0,
             pending: None,
             expanded: Default::default(),
+            updates: HashMap::new(),
+            updates_dirty: true,
+            updates_gen: 0,
+            updates_opts: plan::Options::default(),
             log: Vec::new(),
             logo: None,
+            ctx: ctx.clone(),
         };
         if let Some(text) = config_file().and_then(|f| std::fs::read_to_string(f).ok()) {
             for line in text.lines() {
@@ -331,7 +346,10 @@ impl App {
             self.popper_err = None;
             if Path::new(&db).is_file() {
                 match scan::read_popper(Path::new(&db)) {
-                    Ok(games) => self.popper = games,
+                    Ok(games) => {
+                        self.popper = games;
+                        self.updates_dirty = true;
+                    }
                     Err(e) => self.popper_err = Some(e),
                 }
             }
@@ -347,6 +365,7 @@ impl App {
                         Ok(t) => self.sources = t,
                         Err(e) => self.source_err = Some(e),
                     }
+                    self.updates_dirty = true;
                 }
                 ScanMsg::Target(g, r) if g == self.target_gen => {
                     self.target_scanning = false;
@@ -354,9 +373,17 @@ impl App {
                         Ok(t) => self.target_data = Some(t),
                         Err(e) => self.target_err = Some(e),
                     }
+                    self.updates_dirty = true;
                 }
-                ScanMsg::Media(g, r) => self.media.receive(g, r),
-                ScanMsg::PinMame(g, r) => self.pinmame.receive(g, r),
+                ScanMsg::Media(g, r) => {
+                    self.media.receive(g, r);
+                    self.updates_dirty = true;
+                }
+                ScanMsg::PinMame(g, r) => {
+                    self.pinmame.receive(g, r);
+                    self.updates_dirty = true;
+                }
+                ScanMsg::Updates(g, u) if g == self.updates_gen => self.updates = u,
                 _ => {} // an older reading, the path has changed since
             }
         }
@@ -379,6 +406,7 @@ impl App {
                     text.push(')');
                     self.msg(theme::GREEN, text);
                     self.note_copied(&dest);
+                    self.updates_dirty = true;
                 }
                 copy::Event::Failed { table, error } => {
                     self.finish_job();
@@ -408,7 +436,7 @@ impl App {
             .unwrap_or_default();
         tables.sort_by_cached_key(|t| t.to_lowercase());
         for t in &tables {
-            target.vpx_names.insert(t.to_lowercase());
+            target.vpx_names.insert(t.to_lowercase(), dest.to_path_buf());
         }
         match target.folders.iter_mut().find(|f| f.path == dest) {
             Some(f) => f.tables = tables,
@@ -642,13 +670,24 @@ impl App {
                 theme::heading(ui, "Quell-Tische", theme::PINK);
                 ui.label(RichText::new(format!("{}", self.sources.len())).color(theme::GRAY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if theme::button(ui, Path::new(self.source.trim()).is_dir(), "↻") {
+                    let refresh = theme::button(ui, Path::new(self.source.trim()).is_dir(), "↻");
+                    if refresh {
+                        // the tables, and what belongs to them: media and ROMs
                         self.scan_source();
+                        if !self.media_path.trim().is_empty() {
+                            self.scan_media();
+                        }
+                        self.scan_pinmame();
                     }
                     ui.add(egui::TextEdit::singleline(&mut self.filter_src).hint_text("Filter ...").desired_width(180.0));
                 });
             });
-            ui.label(RichText::new("Tisch auf „Neuer Folder“ oder auf einen bestehenden Folder ziehen.   ✔ = schon im Ziel").size(11.0).color(theme::GRAY));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new("Auf einen Folder ziehen.").size(11.0).color(theme::GRAY));
+                ui.label(RichText::new("✔ migriert").size(11.0).color(theme::GREEN));
+                ui.label(RichText::new("· hellgrün: Neues in der Quelle").size(11.0).color(theme::LIGHT_GREEN));
+            });
             let filter = self.filter_src.trim().to_lowercase();
             let shown: Vec<usize> = (0..self.sources.len())
                 .filter(|&i| {
@@ -669,7 +708,8 @@ impl App {
                     let resp = ui.interact(rect, Id::unique(("src", i)), Sense::drag());
                     resp.dnd_set_drag_payload(DragTable(i));
                     let name = t.vpx.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    let done = migrated.is_some_and(|m| m.contains(&name));
+                    let done = migrated.is_some_and(|m| m.contains_key(&name));
+                    let news = self.updates.get(&t.stem.to_lowercase()).filter(|_| done);
                     let game = self.popper.get(&t.stem.to_lowercase());
                     let painter = ui.painter_at(rect);
                     if dragging == Some(i) {
@@ -680,7 +720,11 @@ impl App {
                     let font = egui::FontId::proportional(14.0);
                     let small = egui::FontId::proportional(12.0);
                     let y = rect.center().y;
-                    let (mark, mark_color) = if done { ("✔", theme::GREEN) } else { ("•", theme::GRAY) };
+                    let (mark, mark_color) = match (done, news) {
+                        (true, Some(_)) => ("•", theme::LIGHT_GREEN),
+                        (true, None) => ("✔", theme::GREEN),
+                        _ => ("•", theme::GRAY),
+                    };
                     painter.text(egui::pos2(rect.left() + 6.0, y), egui::Align2::LEFT_CENTER, mark, font.clone(), mark_color);
                     // right side: size, the other files, the ROM
                     let mut x = rect.right() - 6.0;
@@ -704,7 +748,11 @@ impl App {
                         x = r.left() - 12.0;
                     }
                     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(x.max(rect.left() + 40.0), rect.max.y));
-                    let color = if done { theme::GREEN } else { Color32::WHITE };
+                    let color = match (done, news) {
+                        (true, Some(_)) => theme::LIGHT_GREEN,
+                        (true, None) => theme::GREEN,
+                        _ => Color32::WHITE,
+                    };
                     ui.painter_at(clip).text(egui::pos2(rect.left() + 24.0, y), egui::Align2::LEFT_CENTER, &t.stem, font, color);
                     resp.on_hover_ui(|ui| {
                         ui.label(RichText::new(&t.stem).strong().color(Color32::WHITE));
@@ -719,6 +767,12 @@ impl App {
                                 ui.label(RichText::new("nicht in der Popper-Datenbank").color(theme::ORANGE));
                             }
                             None => {}
+                        }
+                        if let Some(news) = news {
+                            ui.label(RichText::new("Neu in der Quelle seit der Migration:").color(theme::LIGHT_GREEN));
+                            for n in news {
+                                ui.label(RichText::new(format!("  {n}")).color(theme::LIGHT_GREEN));
+                            }
                         }
                         ui.label(RichText::new(format!("Wird kopiert nach „{folder}“:")).color(theme::GRAY));
                         for (kind, item) in &plan.items {
@@ -877,6 +931,38 @@ impl App {
         }
     }
 
+    /// Compares the migrated tables with their source in the background, when something changed
+    fn check_updates(&mut self) {
+        if self.opts != self.updates_opts {
+            self.updates_opts = self.opts.clone();
+            self.updates_dirty = true;
+        }
+        if !self.updates_dirty || self.source_scanning || self.target_scanning || self.media.busy || self.pinmame.busy {
+            return;
+        }
+        self.updates_dirty = false;
+        self.updates_gen += 1;
+        let Some(target) = &self.target_data else {
+            self.updates.clear();
+            return;
+        };
+        // the plan of every migrated table, for the folder it is in (made here: needs no file access)
+        let mut jobs: Vec<(String, Vec<(PathBuf, PathBuf)>)> = Vec::new();
+        for t in &self.sources {
+            let vpx = t.vpx.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let Some(folder) = target.vpx_names.get(&vpx) else { continue };
+            let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let plan = self.plan_for(t, &name);
+            jobs.push((t.stem.to_lowercase(), plan.items.into_iter().map(|(_, i)| (i.src, folder.join(i.rel))).collect()));
+        }
+        let (generation, tx, ctx) = (self.updates_gen, self.scan_tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let updates = jobs.into_iter().filter_map(|(k, files)| Some((k, plan::changes(&files))).filter(|(_, c)| !c.is_empty())).collect();
+            let _ = tx.send(ScanMsg::Updates(generation, updates));
+            ctx.request_repaint();
+        });
+    }
+
     /// Starts a table with the VPX exe of the configuration
     fn launch(&mut self, table: &Path) {
         let exe = PathBuf::from(self.vpx_exe.trim());
@@ -968,6 +1054,7 @@ impl eframe::App for App {
         let ctx = root.ctx().clone();
         self.follow_paths();
         self.poll();
+        self.check_updates();
         if self.busy.is_some() || self.source_scanning || self.target_scanning {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
@@ -1115,6 +1202,16 @@ mod tests {
         let m_dst = std::fs::metadata(dest.join("Dr. Dude (Bally 1990).vpx")).unwrap().modified().unwrap();
         assert_eq!(m_src, m_dst);
 
+        // nothing new in the source right after the migration
+        let abs: Vec<(PathBuf, PathBuf)> = files.iter().map(|(s, r)| (s.clone(), dest.join(r))).collect();
+        assert!(plan::changes(&abs).is_empty());
+        // a newer .ini in the source, and a file not migrated yet
+        std::thread::sleep(Duration::from_millis(2100));
+        w(src.join("Dr. Dude (Bally 1990).INI"), b"ini v2");
+        let mut more = abs.clone();
+        more.push((d.join("media/Topper/Dr Dude.mp4"), dest.join("medias/(Topper) Dr. Dude (Bally 1990).mp4")));
+        assert_eq!(plan::changes(&more), ["in der Quelle neuer: Dr. Dude (Bally 1990).ini", "noch nicht migriert: (Topper) Dr. Dude (Bally 1990).mp4"]);
+
         // again without overwrite: all skipped
         tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 0, skipped: 11, .. })));
@@ -1127,7 +1224,7 @@ mod tests {
 
         let target = scan::scan_target(&d.join("dst")).unwrap();
         assert_eq!(target.folders.len(), 2);
-        assert!(target.vpx_names.contains("dr. dude (bally 1990).vpx"));
+        assert!(target.vpx_names.contains_key("dr. dude (bally 1990).vpx"));
 
         // cancel: nothing is left behind of a new folder
         let dest2 = d.join("dst").join("Cancelled");

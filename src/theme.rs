@@ -7,6 +7,8 @@ pub const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9f, 0x1c);
 pub const PINK: Color32 = Color32::from_rgb(0xff, 0x2f, 0x92);
 pub const YELLOW: Color32 = Color32::from_rgb(0xff, 0xf0, 0x4d);
 pub const GREEN: Color32 = Color32::from_rgb(0x39, 0xf2, 0x8b);
+/// A migrated table with something new in its source
+pub const LIGHT_GREEN: Color32 = Color32::from_rgb(0x9a, 0xf0, 0x7a);
 pub const TEAL: Color32 = Color32::from_rgb(0x2e, 0xd6, 0xa8);
 /// The color of every button
 pub const BUTTON: Color32 = Color32::from_rgb(0x7d, 0xf5, 0x9b);

@@ -1,7 +1,7 @@
 //! Reading the source folder (old layout: all tables in one folder), the target folder
 //! (new layout: one folder per table) and the PinUP Popper database.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// A table of the source folder: the .vpx and the files of the same name beside it
@@ -35,8 +35,8 @@ pub struct TargetFolder {
 /// What the target folder holds
 pub struct Target {
     pub folders: Vec<TargetFolder>,
-    /// File names (lower case) of all .vpx files in the folders
-    pub vpx_names: HashSet<String>,
+    /// File names (lower case) of all .vpx files in the folders -> the folder it is in
+    pub vpx_names: HashMap<String, PathBuf>,
 }
 
 fn is_vpx(p: &Path) -> bool {
@@ -78,7 +78,7 @@ pub fn scan_source(dir: &Path) -> Result<Vec<SourceTable>, String> {
 pub fn scan_target(dir: &Path) -> Result<Target, String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut folders = Vec::new();
-    let mut vpx_names = HashSet::new();
+    let mut vpx_names = HashMap::new();
     for entry in entries.flatten() {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
@@ -89,7 +89,7 @@ pub fn scan_target(dir: &Path) -> Result<Target, String> {
             .unwrap_or_default();
         tables.sort_by_cached_key(|t| sort_key(t));
         for t in &tables {
-            vpx_names.insert(t.to_lowercase());
+            vpx_names.insert(t.to_lowercase(), path.clone());
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         folders.push(TargetFolder { name, path, tables });
