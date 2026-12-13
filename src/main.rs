@@ -629,7 +629,7 @@ impl App {
         // noted now, so that the next table of a batch into the same folder knows it is not the main table
         let old_link = self.links.set(&source_vpx, Link { folder: dest.clone(), main });
         if !main {
-            self.msg(theme::GRAY, format!("     {table}: Nebentisch in „{folder}“ – Backglass als „{table}.directb2s“, .info und Medien vom Haupttisch"));
+            self.msg(theme::GRAY, format!("     {table}: weiterer Tisch in „{folder}“ – Backglass, .info und Medien unter „{table}“"));
         }
         let job = copy::Job { table: table.clone(), files, dest, overwrite: false };
         if conflicts.is_empty() {
@@ -962,7 +962,8 @@ impl App {
                         action = Some("folder");
                     }
                     let news = self.selected.iter().filter(|&&i| self.sources.get(i).is_some_and(|t| self.updates.contains_key(&t.stem.to_lowercase()) && self.placement(t).is_some())).count();
-                    if news > 0 && theme::button(ui, true, &format!("Neues migrieren ({news})")) {
+                    // always there (greyed out when nothing is new), so that the list does not move
+                    if theme::button(ui, news > 0, &format!("Neues migrieren ({news})")) {
                         action = Some("news");
                     }
                     if theme::button(ui, any, "Auswahl aufheben") {
@@ -1135,9 +1136,6 @@ impl App {
                             };
                             let folder_mark = if kind.is_folder() { "\\  (Ordner)" } else { "" };
                             ui.label(RichText::new(format!("  {}{folder_mark}", item.rel.display())).color(color));
-                        }
-                        for m in &plan.left_out {
-                            ui.label(RichText::new(format!("  – {m}")).color(theme::GRAY));
                         }
                         for m in &plan.missing {
                             ui.label(RichText::new(format!("  ✖ {m}")).color(theme::RED));
@@ -1706,13 +1704,13 @@ mod tests {
         (few.ini, few.info, few.vbs, few.other, few.rom, few.media) = (false, false, false, false, false, [false; MEDIA.len()]);
         (few.altsound, few.altcolor, few.pup) = (false, false, false);
         let p2 = plan::plan(t, "Anderer Ordner", true, all, &few);
-        // as a side table of a folder: its own backglass name, no .info, no media
+        // as a further table of a folder: backglass, .info and media named after the table, not the folder
         let side = plan::plan(t, "Gemeinsam", false, all, &o);
         let side_rels = rels(&side);
-        assert!(side_rels.contains(&"Dr. Dude (Bally 1990).directb2s".to_string()), "{side_rels:?}");
-        assert!(!side_rels.iter().any(|r| r.ends_with(".info") || r.starts_with("medias")), "{side_rels:?}");
-        assert!(side_rels.contains(&"pinmame/roms/dd_p7.zip".to_string()));
-        assert_eq!(side.left_out.len(), 2);
+        for r in ["Dr. Dude (Bally 1990).directb2s", "Dr. Dude (Bally 1990).info", "medias/(Wheel) Dr. Dude (Bally 1990).apng", "pinmame/roms/dd_p7.zip"] {
+            assert!(side_rels.contains(&r.to_string()), "{r} in {side_rels:?}");
+        }
+        assert!(!side_rels.iter().any(|r| r.contains("Gemeinsam")), "{side_rels:?}");
         assert_eq!(rels(&p2), ["Anderer Ordner.directb2s", "Dr. Dude (Bally 1990).vpx"]);
 
         // copy

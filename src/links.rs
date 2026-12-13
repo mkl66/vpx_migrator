@@ -1,8 +1,8 @@
 //! Which source table was migrated into which target folder, kept in a file.
 //!
 //! A folder can hold several tables. The first one migrated into it is its main table: the files
-//! named after the folder (.info, frontend media) are its. The others are side tables of the folder:
-//! they bring only what is theirs, so that updating one never overwrites the files of another.
+//! named after the folder (.directb2s, .info, frontend media) are its. The other tables get these
+//! files named after their table file, so that updating one never overwrites the files of another.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
