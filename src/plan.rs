@@ -14,6 +14,9 @@
 //!     pupvideos/<pack>/                         PuP pack
 //!     medias/(Wheel) <folder>.png               frontend media "(Type) name.ext"
 //! ```
+//!
+//! A folder with several tables: the files named after the folder (.info, media) belong to its
+//! main table; a side table gets its backglass named after its table file, and no .info or media.
 
 use crate::scan::{MEDIA, MediaIndex, PinMame, PopperGame, PupIndex, SourceTable};
 use crate::script::ScriptInfo;
@@ -95,6 +98,8 @@ pub struct Plan {
     pub items: Vec<(Kind, Item)>,
     /// Parts that were asked for but are not there
     pub missing: Vec<String>,
+    /// Parts left out because the table is a side table of its folder
+    pub left_out: Vec<String>,
 }
 
 impl Plan {
@@ -116,11 +121,12 @@ pub struct Sources<'a> {
     pub pup: Option<&'a PupIndex>,
 }
 
-/// The files of table 't' for its folder named 'folder'
-pub fn plan(t: &SourceTable, folder: &str, src: Sources, o: &Options) -> Plan {
+/// The files of table 't' for its folder named 'folder', as its main table ('main') or a side table
+pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options) -> Plan {
     let Sources { game, script, media, pinmame, pup } = src;
     let mut items = Vec::new();
     let mut missing = Vec::new();
+    let mut left_out = Vec::new();
     let mut add = |kind: Kind, src: PathBuf, rel: PathBuf| {
         if !items.iter().any(|(_, i): &(Kind, Item)| i.rel == rel) {
             items.push((kind, Item { src, rel }));
@@ -136,10 +142,12 @@ pub fn plan(t: &SourceTable, folder: &str, src: Sources, o: &Options) -> Plan {
             "directb2s" => {
                 has_b2s = true;
                 if o.b2s {
-                    add(Kind::Side, c.clone(), format!("{folder}.directb2s").into());
+                    let name = if main { folder } else { t.stem.as_str() };
+                    add(Kind::Side, c.clone(), format!("{name}.directb2s").into());
                 }
             }
-            "info" if o.info => add(Kind::Side, c.clone(), format!("{folder}.info").into()),
+            "info" if o.info && main => add(Kind::Side, c.clone(), format!("{folder}.info").into()),
+            "info" if o.info => left_out.push(".info (gehört zum Haupttisch)".into()),
             "ini" => {
                 has_ini = true;
                 if o.ini {
@@ -211,7 +219,9 @@ pub fn plan(t: &SourceTable, folder: &str, src: Sources, o: &Options) -> Plan {
         }
     }
 
-    if o.media.iter().any(|m| *m) {
+    if o.media.iter().any(|m| *m) && !main {
+        left_out.push("Medien (gehören zum Haupttisch)".into());
+    } else if o.media.iter().any(|m| *m) {
         match media {
             None => missing.push("Medien: Popper-Media-Ordner fehlt".into()),
             Some(m) => {
@@ -236,7 +246,7 @@ pub fn plan(t: &SourceTable, folder: &str, src: Sources, o: &Options) -> Plan {
             }
         }
     }
-    Plan { items, missing }
+    Plan { items, missing, left_out }
 }
 
 /// The files to copy: folders are replaced by the files in them. (from, to) -> (from, to)

@@ -10,6 +10,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod copy;
+mod links;
 mod plan;
 mod scan;
 mod script;
@@ -18,14 +19,33 @@ mod theme;
 use eframe::egui::{self, Color32, Id, RichText, Sense, Vec2};
 use scan::{MEDIA, MediaIndex, PinMame, PopperGame, PupIndex, SourceTable, Target, TargetFolder};
 use script::ScriptInfo;
-use std::collections::HashMap;
+use links::Link;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-/// What is dragged: the index of a source table
-struct DragTable(usize);
+/// What is dragged: the indices of source tables
+struct DragTables(Vec<usize>);
+
+/// A selection being drawn with the mouse over the source list
+struct Rubber {
+    /// The table where it started
+    start: usize,
+    /// What was selected before (kept with Ctrl)
+    base: BTreeSet<usize>,
+}
+
+/// The dialog for migrating several tables into one new folder
+struct NewFolder {
+    tables: Vec<usize>,
+    /// The main table: position in 'tables'
+    main: usize,
+    name: String,
+    /// The name was typed (else it follows the main table)
+    typed: bool,
+}
 
 enum ScanMsg {
     Source(u64, Result<Vec<SourceTable>, String>),
@@ -96,6 +116,9 @@ struct Busy {
 struct Pending {
     job: copy::Job,
     conflicts: Vec<String>,
+    /// The table, and where it was noted to be before (restored when not copied)
+    source_vpx: PathBuf,
+    old_link: Option<Link>,
 }
 
 struct App {
@@ -147,7 +170,20 @@ struct App {
     busy: Option<Busy>,
     /// Jobs sent to the worker and not finished yet
     outstanding: usize,
-    pending: Option<Pending>,
+    pending: VecDeque<Pending>,
+    /// The answer for all further conflicts of this batch (Some(overwrite)), when chosen
+    pending_all: Option<bool>,
+    pending_same: bool,
+    /// Which table is in which folder
+    links: links::Links,
+    /// Selected source tables (indices into 'sources')
+    selected: BTreeSet<usize>,
+    /// Where a Shift click range starts
+    anchor: Option<usize>,
+    rubber: Option<Rubber>,
+    /// The selected target folder
+    sel_folder: Option<PathBuf>,
+    new_folder: Option<NewFolder>,
     /// Opened folders of the target list
     expanded: std::collections::HashSet<PathBuf>,
     /// Migrated tables with something new in the source: table name (lower case) -> what
@@ -223,7 +259,15 @@ impl App {
             cancel,
             busy: None,
             outstanding: 0,
-            pending: None,
+            pending: VecDeque::new(),
+            pending_all: None,
+            pending_same: false,
+            links: links::Links::load(config_file().map(|f| f.with_file_name("links.tsv"))),
+            selected: BTreeSet::new(),
+            anchor: None,
+            rubber: None,
+            sel_folder: None,
+            new_folder: None,
             expanded: Default::default(),
             updates: HashMap::new(),
             updates_dirty: true,
@@ -423,6 +467,9 @@ impl App {
                     match r {
                         Ok(t) => {
                             self.sources = t;
+                            self.selected.clear();
+                            self.anchor = None;
+                            self.rubber = None;
                             self.scan_scripts();
                         }
                         Err(e) => self.source_err = Some(e),
@@ -432,7 +479,10 @@ impl App {
                 ScanMsg::Target(g, r) if g == self.target_gen => {
                     self.target_scanning = false;
                     match r {
-                        Ok(t) => self.target_data = Some(t),
+                        Ok(t) => {
+                            self.target_data = Some(t);
+                            self.prune_links();
+                        }
                         Err(e) => self.target_err = Some(e),
                     }
                     self.updates_dirty = true;
@@ -494,6 +544,46 @@ impl App {
     fn finish_job(&mut self) {
         self.busy = None;
         self.outstanding = self.outstanding.saturating_sub(1);
+        self.prune_links();
+    }
+
+    /// Forgets noted tables that are not in their folder (a copy cancelled, a folder deleted),
+    /// when nothing is being copied; only for folders in the current target folder
+    fn prune_links(&mut self) {
+        if self.outstanding > 0 || !self.pending.is_empty() {
+            return;
+        }
+        let (Some(target), root) = (&self.target_data, PathBuf::from(self.target.trim())) else { return };
+        self.links.retain(|src, l| !l.folder.starts_with(&root) || target.has(&l.folder, &links::vpx_name(src)));
+    }
+
+    /// Whether table file 'vpx' (lower case) is - or would become - the main table of 'folder':
+    /// the noted one, else in a folder of an older version the table named like the folder or the first
+    fn is_main(&self, folder: &Path, vpx: &str) -> bool {
+        if let Some(m) = self.links.main_of(folder) {
+            return m == vpx;
+        }
+        let Some(f) = self.target_data.as_ref().and_then(|t| t.folders.iter().find(|f| f.path == folder)) else { return true };
+        let tables: Vec<String> = f.tables.iter().map(|t| t.to_lowercase()).collect();
+        let named = format!("{}.vpx", f.name.to_lowercase());
+        match tables.iter().find(|t| **t == named).or(tables.first()) {
+            Some(main) => main == vpx,
+            None => true,
+        }
+    }
+
+    /// Where a source table was migrated to, and whether it is the main table there
+    fn placement(&self, t: &SourceTable) -> Option<(PathBuf, bool)> {
+        let target = self.target_data.as_ref()?;
+        let name = links::vpx_name(&t.vpx);
+        if let Some(l) = self.links.get(&t.vpx) {
+            if target.has(&l.folder, &name) {
+                return Some((l.folder.clone(), l.main));
+            }
+        }
+        let folder = target.vpx_names.get(&name)?.clone();
+        let main = self.is_main(&folder, &name);
+        Some((folder, main))
     }
 
     /// Puts a folder that was just filled into the target list (without reading the whole target folder again)
@@ -508,6 +598,7 @@ impl App {
         tables.sort_by_cached_key(|t| t.to_lowercase());
         for t in &tables {
             target.vpx_names.insert(t.to_lowercase(), dest.to_path_buf());
+            target.pairs.insert((dest.to_path_buf(), t.to_lowercase()));
         }
         match target.folders.iter_mut().find(|f| f.path == dest) {
             Some(f) => f.tables = tables,
@@ -521,30 +612,77 @@ impl App {
 
     // ---------- copying ----------
 
-    /// A table was dropped: onto "Neuer Folder" (dest = None) or onto a folder
-    /// What would be copied of table 't' into a folder named 'folder'
-    fn plan_for(&self, t: &SourceTable, folder: &str) -> plan::Plan {
+    /// What would be copied of table 't' into a folder named 'folder', as its main table or a side table
+    fn plan_for(&self, t: &SourceTable, folder: &str, main: bool) -> plan::Plan {
         let key = t.stem.to_lowercase();
         let sources = plan::Sources { game: self.popper.get(&key), script: self.scripts.get(&key), media: self.media.data.as_ref(), pinmame: self.pinmame.data.as_ref(), pup: self.pup.data.as_ref() };
-        plan::plan(t, folder, sources, &self.opts)
+        plan::plan(t, folder, main, sources, &self.opts)
     }
 
-    fn request_copy(&mut self, index: usize, dest: Option<PathBuf>) {
+    /// The folder a table gets of its own
+    fn own_folder(&self, t: &SourceTable) -> PathBuf {
+        Path::new(self.target.trim()).join(scan::folder_name(&t.stem))
+    }
+
+    /// Migrates a table into folder 'dest' (asks first if files are there already).
+    /// The first table of a folder becomes its main table, the others are side tables.
+    fn request_copy(&mut self, index: usize, dest: PathBuf) {
         let Some(t) = self.sources.get(index) else { return };
-        let dest = dest.unwrap_or_else(|| Path::new(self.target.trim()).join(scan::folder_name(&t.stem)));
+        let name = links::vpx_name(&t.vpx);
+        let main = match self.links.get(&t.vpx) {
+            Some(l) if l.folder == dest => l.main,
+            _ => self.is_main(&dest, &name),
+        };
         let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let plan = self.plan_for(t, &folder);
+        let plan = self.plan_for(t, &folder, main);
         let files: Vec<(PathBuf, PathBuf)> = plan.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         let conflicts: Vec<String> = files.iter().filter(|(_, rel)| dest.join(rel).exists()).map(|(_, rel)| rel.display().to_string()).collect();
-        let table = t.stem.clone();
+        let (table, source_vpx) = (t.stem.clone(), t.vpx.clone());
+        // noted now, so that the next table of a batch into the same folder knows it is not the main table
+        let old_link = self.links.set(&source_vpx, Link { folder: dest.clone(), main });
+        if !main {
+            self.msg(theme::GRAY, format!("     {table}: Nebentisch in „{folder}“ – Backglass als „{table}.directb2s“, .info und Medien vom Haupttisch"));
+        }
         let job = copy::Job { table: table.clone(), files, dest, overwrite: false };
         if conflicts.is_empty() {
             self.send_job(job);
         } else {
-            self.pending = Some(Pending { job, conflicts });
+            self.pending.push_back(Pending { job, conflicts, source_vpx, old_link });
         }
         for m in plan.missing {
             self.msg(theme::ORANGE, format!("     {table}: {m}"));
+        }
+    }
+
+    /// Migrates several tables into one folder, 'first' as the first (the main table of a new folder)
+    fn request_batch(&mut self, mut tables: Vec<usize>, first: Option<usize>, dest: PathBuf) {
+        if let Some(f) = first {
+            tables.retain(|&i| i != f);
+            tables.insert(0, f);
+        }
+        if tables.len() > 1 {
+            self.pending_all = None;
+            self.pending_same = false;
+        }
+        for i in tables {
+            self.request_copy(i, dest.clone());
+        }
+    }
+
+    /// Tables dropped onto "Neuer Folder": one gets its own folder, several get the dialog for their common folder
+    fn drop_on_new(&mut self, tables: Vec<usize>) {
+        match tables.as_slice() {
+            [] => {}
+            [i] => {
+                if let Some(t) = self.sources.get(*i) {
+                    let dest = self.own_folder(t);
+                    self.request_copy(*i, dest);
+                }
+            }
+            _ => {
+                let name = self.sources.get(tables[0]).map(|t| scan::folder_name(&t.stem)).unwrap_or_default();
+                self.new_folder = Some(NewFolder { tables, main: 0, name, typed: false });
+            }
         }
     }
 
@@ -561,17 +699,37 @@ impl App {
     }
 
     fn conflict_dialog(&mut self, ctx: &egui::Context) {
-        let Some(p) = &self.pending else { return };
+        if self.pending.is_empty() {
+            return;
+        }
+        // the same answer as before for all of the batch
+        if let Some(overwrite) = self.pending_all {
+            while let Some(mut p) = self.pending.pop_front() {
+                p.job.overwrite = overwrite;
+                self.send_job(p.job);
+            }
+            self.pending_all = None;
+            return;
+        }
+        let more = self.pending.len() - 1;
+        let Some(p) = self.pending.front() else { return };
         let mut choice = None;
         let folder = p.job.dest.display().to_string();
+        let mut same = self.pending_same;
         egui::Modal::new(Id::unique("conflict")).show(ctx, |ui| {
             ui.set_max_width(560.0);
             theme::heading(ui, "Dateien schon vorhanden", theme::ORANGE);
+            ui.label(RichText::new(&p.job.table).strong().color(Color32::WHITE));
             ui.label(RichText::new(format!("In {folder} gibt es schon:")).color(theme::TEXT));
-            for c in &p.conflicts {
-                ui.label(RichText::new(format!("  • {c}")).color(theme::YELLOW));
-            }
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for c in &p.conflicts {
+                    ui.label(RichText::new(format!("  • {c}")).color(theme::YELLOW));
+                }
+            });
             ui.add_space(6.0);
+            if more > 0 {
+                ui.checkbox(&mut same, format!("für die {more} weiteren Tische genauso"));
+            }
             ui.horizontal(|ui| {
                 if theme::button(ui, true, "Überschreiben") {
                     choice = Some(Some(true));
@@ -584,14 +742,78 @@ impl App {
                 }
             });
         });
+        self.pending_same = same;
         if let Some(c) = choice {
-            let mut p = self.pending.take().expect("pending");
-            match c {
-                Some(overwrite) => {
-                    p.job.overwrite = overwrite;
-                    self.send_job(p.job);
+            let all = same && more > 0;
+            let mut answered = vec![self.pending.pop_front().expect("pending")];
+            if all {
+                answered.extend(self.pending.drain(..));
+            }
+            for mut p in answered {
+                match c {
+                    Some(overwrite) => {
+                        p.job.overwrite = overwrite;
+                        self.send_job(p.job);
+                    }
+                    None => {
+                        self.links.restore(&p.source_vpx, p.old_link);
+                        self.msg(theme::GRAY, format!("Nicht kopiert: {}", p.job.table));
+                    }
                 }
-                None => self.msg(theme::GRAY, format!("Nicht kopiert: {}", p.job.table)),
+            }
+            if self.pending.is_empty() {
+                self.pending_same = false;
+            }
+        }
+    }
+
+    /// The dialog for several tables into one new folder: its name and its main table
+    fn new_folder_dialog(&mut self, ctx: &egui::Context) {
+        let Some(nf) = &mut self.new_folder else { return };
+        let root = PathBuf::from(self.target.trim());
+        let mut choice = None;
+        egui::Modal::new(Id::unique("new_folder")).show(ctx, |ui| {
+            ui.set_max_width(620.0);
+            theme::heading(ui, &format!("Neuer Folder für {} Tische", nf.tables.len()), theme::PINK);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Name:").color(theme::YELLOW));
+                if ui.add(egui::TextEdit::singleline(&mut nf.name).desired_width(460.0)).changed() {
+                    nf.typed = true;
+                }
+            });
+            let name = scan::folder_name(nf.name.trim());
+            let exists = !name.is_empty() && root.join(&name).exists();
+            if exists {
+                ui.label(RichText::new(format!("„{name}“ gibt es schon – die Tische werden hineinkopiert, der bisherige Haupttisch bleibt.")).color(theme::ORANGE));
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new("Haupttisch – von ihm kommen .info, Medien und das Backglass mit dem Folder-Namen:").color(theme::GRAY));
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                for (pos, &i) in nf.tables.iter().enumerate() {
+                    let Some(t) = self.sources.get(i) else { continue };
+                    if ui.radio(nf.main == pos, RichText::new(&t.stem).color(Color32::WHITE)).clicked() {
+                        nf.main = pos;
+                        if !nf.typed {
+                            nf.name = scan::folder_name(&t.stem);
+                        }
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if theme::button(ui, !name.is_empty(), "Migrieren") {
+                    choice = Some(Some(root.join(&name)));
+                }
+                if theme::button(ui, true, "Abbrechen") {
+                    choice = Some(None);
+                }
+            });
+        });
+        if let Some(c) = choice {
+            let nf = self.new_folder.take().expect("dialog");
+            if let Some(dest) = c {
+                let first = nf.tables.get(nf.main).copied();
+                self.request_batch(nf.tables, first, dest);
             }
         }
     }
@@ -755,8 +977,15 @@ impl App {
     }
 
     fn source_list(&mut self, ui: &mut egui::Ui) {
-        let dragging = egui::DragAndDrop::payload::<DragTable>(ui.ctx()).map(|d| d.0);
+        let dragging: Vec<usize> = egui::DragAndDrop::payload::<DragTables>(ui.ctx()).map(|d| d.0.clone()).unwrap_or_default();
+        let target_ok = Path::new(self.target.trim()).is_dir();
+        // what happened in the list, done after it is drawn
         let mut update: Option<usize> = None;
+        let mut clicked: Option<(usize, egui::Modifiers)> = None;
+        let mut drag_start: Option<(usize, bool)> = None; // (table, vertical)
+        let mut action: Option<&str> = None;
+        let mut under_pointer: Option<usize> = None; // position in 'shown' while drawing a selection
+        let mut shown: Vec<usize> = Vec::new();
         theme::card(ui, theme::PINK, |ui| {
             ui.horizontal(|ui| {
                 theme::heading(ui, "Quell-Tische", theme::PINK);
@@ -774,14 +1003,43 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut self.filter_src).hint_text("Filter ...").desired_width(180.0));
                 });
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new("Auf einen Folder ziehen.").size(11.0).color(theme::GRAY));
-                ui.label(RichText::new("✔ migriert").size(11.0).color(theme::GREEN));
-                ui.label(RichText::new("· hellgrün: Neues in der Quelle").size(11.0).color(theme::LIGHT_GREEN));
+                let hint = |ui: &mut egui::Ui, text: &str, color: Color32| ui.label(RichText::new(text).size(11.0).color(color));
+                hint(ui, "Waagrecht auf einen Folder ziehen · senkrecht aufziehen, Strg- oder Shift-Klick: auswählen ·", theme::GRAY);
+                hint(ui, "✔ migriert", theme::GREEN);
+                hint(ui, "· hellgrün: Neues in der Quelle", theme::LIGHT_GREEN);
             });
+            // always there, so that the list does not move when something gets selected
+            let any = !self.selected.is_empty();
+            {
+                ui.horizontal_wrapped(|ui| {
+                    if any {
+                        ui.label(RichText::new(format!("{} ausgewählt", self.selected.len())).strong().color(theme::PINK));
+                    } else {
+                        ui.label(RichText::new("nichts ausgewählt").color(theme::GRAY));
+                    }
+                    if theme::button(ui, target_ok && any, "→ Neuer Folder") {
+                        action = Some("new");
+                    }
+                    let to_folder = match &self.sel_folder {
+                        Some(f) => format!("→ „{}“", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                        None => "→ Folder (rechts anklicken)".to_string(),
+                    };
+                    if theme::button(ui, any && self.sel_folder.is_some(), &to_folder) {
+                        action = Some("folder");
+                    }
+                    let news = self.selected.iter().filter(|&&i| self.sources.get(i).is_some_and(|t| self.updates.contains_key(&t.stem.to_lowercase()) && self.placement(t).is_some())).count();
+                    if news > 0 && theme::button(ui, true, &format!("Neues migrieren ({news})")) {
+                        action = Some("news");
+                    }
+                    if theme::button(ui, any, "Auswahl aufheben") {
+                        action = Some("clear");
+                    }
+                });
+            }
             let filter = self.filter_src.trim().to_lowercase();
-            let shown: Vec<usize> = (0..self.sources.len())
+            shown = (0..self.sources.len())
                 .filter(|&i| {
                     if filter.is_empty() {
                         return true;
@@ -791,21 +1049,62 @@ impl App {
                     t.stem.to_lowercase().contains(&filter) || p.is_some_and(|p| p.display.to_lowercase().contains(&filter) || p.rom.to_lowercase().contains(&filter))
                 })
                 .collect();
-            let migrated = self.target_data.as_ref().map(|t| &t.vpx_names);
             let row_h = 22.0;
+            let pointer = ui.input(|i| i.pointer.latest_pos());
             egui::ScrollArea::vertical().id_salt("sources").auto_shrink([false, false]).show_rows(ui, row_h, shown.len(), |ui, range| {
-                for &i in &shown[range] {
+                let first = range.start;
+                let mut last_rect = None;
+                for (pos, &i) in shown[range.clone()].iter().enumerate().map(|(k, i)| (k + first, i)) {
                     let t = &self.sources[i];
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
                     let resp = ui.interact(rect, Id::unique(("src", i)), Sense::click_and_drag());
-                    resp.dnd_set_drag_payload(DragTable(i));
-                    let name = t.vpx.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-                    let done = migrated.is_some_and(|m| m.contains_key(&name));
+                    if resp.drag_started() {
+                        let (origin, now) = ui.input(|inp| (inp.pointer.press_origin(), inp.pointer.interact_pos()));
+                        let d = match (origin, now) {
+                            (Some(o), Some(n)) => n - o,
+                            _ => Vec2::ZERO,
+                        };
+                        let vertical = d.y.abs() > d.x.abs() * 1.2;
+                        if !vertical {
+                            // the selection is dragged if the table is in it, else the table alone
+                            let tables = if self.selected.contains(&i) { self.selected.iter().copied().collect() } else { vec![i] };
+                            egui::DragAndDrop::set_payload(ui.ctx(), DragTables(tables));
+                        }
+                        drag_start = Some((i, vertical));
+                    }
+                    if resp.clicked() {
+                        // the keys held when the button went up (Ctrl may be released already in this frame)
+                        let mods = ui.input(|inp| {
+                            inp.events
+                                .iter()
+                                .rev()
+                                .find_map(|e| match e {
+                                    egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, modifiers, .. } => Some(*modifiers),
+                                    _ => None,
+                                })
+                                .unwrap_or(inp.modifiers)
+                        });
+                        clicked = Some((i, mods));
+                    }
+                    if let Some(p) = pointer {
+                        if p.y >= rect.top() {
+                            under_pointer = Some(pos);
+                        }
+                        if pos == first && p.y < rect.top() {
+                            under_pointer = Some(pos);
+                        }
+                    }
+                    last_rect = Some(rect);
+                    let placement = self.placement(t);
+                    let done = placement.is_some();
                     let news = self.updates.get(&t.stem.to_lowercase()).filter(|_| done);
                     let game = self.popper.get(&t.stem.to_lowercase());
                     let painter = ui.painter_at(rect);
-                    if dragging == Some(i) {
+                    let selected = self.selected.contains(&i);
+                    if dragging.contains(&i) {
                         painter.rect_filled(rect, 5.0, theme::PINK.gamma_multiply(0.3));
+                    } else if selected {
+                        painter.rect(rect, 5.0, theme::PINK.gamma_multiply(0.2), egui::Stroke::new(1.0, theme::PINK.gamma_multiply(0.7)), egui::StrokeKind::Inside);
                     } else if resp.hovered() {
                         painter.rect_filled(rect, 5.0, Color32::from_rgb(0x12, 0x35, 0x26));
                     }
@@ -822,8 +1121,12 @@ impl App {
                     let mut x = rect.right() - 6.0;
                     let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, size(t.size), small.clone(), theme::GRAY);
                     x = r.left() - 12.0;
-                    let folder = scan::folder_name(&t.stem);
-                    let plan = self.plan_for(t, &folder);
+                    // the plan for the folder it is in, else for a folder of its own
+                    let (folder, main) = match &placement {
+                        Some((f, main)) => (f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), *main),
+                        None => (scan::folder_name(&t.stem), true),
+                    };
+                    let plan = self.plan_for(t, &folder, main);
                     let media_n = plan.count(plan::Kind::Media);
                     if media_n > 0 {
                         let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, format!("{media_n} Medien"), small.clone(), theme::ORANGE);
@@ -856,6 +1159,9 @@ impl App {
                     if news.is_some() && resp.double_clicked() {
                         update = Some(i);
                     }
+                    if !dragging.is_empty() || self.rubber.is_some() {
+                        continue;
+                    }
                     resp.on_hover_ui(|ui| {
                         ui.label(RichText::new(&t.stem).strong().color(Color32::WHITE));
                         match game {
@@ -877,7 +1183,15 @@ impl App {
                             }
                             ui.label(RichText::new("Doppelklick: das Neue migrieren").strong().color(theme::LIGHT_GREEN));
                         }
-                        ui.label(RichText::new(format!("Wird kopiert nach „{folder}“:")).color(theme::GRAY));
+                        match &placement {
+                            Some(_) => {
+                                let role = if main { "Haupttisch" } else { "Nebentisch" };
+                                ui.label(RichText::new(format!("Migriert nach „{folder}“ ({role}):")).color(theme::GRAY));
+                            }
+                            None => {
+                                ui.label(RichText::new(format!("Wird kopiert nach „{folder}“:")).color(theme::GRAY));
+                            }
+                        }
                         for (kind, item) in &plan.items {
                             let color = match kind {
                                 plan::Kind::Table => Color32::WHITE,
@@ -890,13 +1204,99 @@ impl App {
                             let folder_mark = if kind.is_folder() { "\\  (Ordner)" } else { "" };
                             ui.label(RichText::new(format!("  {}{folder_mark}", item.rel.display())).color(color));
                         }
+                        for m in &plan.left_out {
+                            ui.label(RichText::new(format!("  – {m}")).color(theme::GRAY));
+                        }
                         for m in &plan.missing {
                             ui.label(RichText::new(format!("  ✖ {m}")).color(theme::RED));
                         }
                     });
                 }
+                // drawing a selection: scroll along when the mouse leaves the list
+                if self.rubber.is_some() {
+                    if let (Some(p), Some(last)) = (pointer, last_rect) {
+                        let clip = ui.clip_rect();
+                        if p.y < clip.top() {
+                            ui.scroll_with_delta(Vec2::new(0.0, 10.0));
+                        } else if p.y > clip.bottom() {
+                            ui.scroll_with_delta(Vec2::new(0.0, -10.0));
+                        }
+                        if p.y > last.bottom() {
+                            under_pointer = Some(range.end.saturating_sub(1));
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                }
             });
         });
+
+        // ---- what happened ----
+        let pos_of = |i: usize| shown.binary_search(&i).ok();
+        if let Some((i, vertical)) = drag_start {
+            if vertical {
+                let ctrl = ui.input(|inp| inp.modifiers.command);
+                let base = if ctrl { self.selected.clone() } else { BTreeSet::new() };
+                self.rubber = Some(Rubber { start: i, base });
+            } else if !self.selected.contains(&i) {
+                self.selected = BTreeSet::from([i]);
+                self.anchor = Some(i);
+            }
+        }
+        if let Some(r) = &self.rubber {
+            if !ui.input(|inp| inp.pointer.primary_down()) {
+                self.anchor = Some(r.start);
+                self.rubber = None;
+            } else if let (Some(a), Some(b)) = (pos_of(r.start), under_pointer) {
+                let mut sel = r.base.clone();
+                sel.extend(shown[a.min(b)..=a.max(b).min(shown.len() - 1)].iter().copied());
+                self.selected = sel;
+            }
+        }
+        if let Some((i, m)) = clicked {
+            if m.shift {
+                if let (Some(a), Some(b)) = (self.anchor.and_then(pos_of), pos_of(i)) {
+                    if !m.command {
+                        self.selected.clear();
+                    }
+                    self.selected.extend(shown[a.min(b)..=a.max(b)].iter().copied());
+                }
+            } else if m.command {
+                if !self.selected.remove(&i) {
+                    self.selected.insert(i);
+                }
+                self.anchor = Some(i);
+            } else {
+                self.selected = BTreeSet::from([i]);
+                self.anchor = Some(i);
+            }
+        }
+        // keys: Strg+A selects all shown tables, Esc none
+        if ui.memory(|m| m.focused().is_none()) && self.new_folder.is_none() && self.pending.is_empty() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
+                self.selected = shown.iter().copied().collect();
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.selected.clear();
+            }
+        }
+        let selection: Vec<usize> = self.selected.iter().copied().collect();
+        match action {
+            Some("new") => self.drop_on_new(selection),
+            Some("folder") => {
+                if let Some(f) = self.sel_folder.clone() {
+                    self.request_batch(selection, None, f);
+                }
+            }
+            Some("news") => {
+                for i in selection {
+                    if self.sources.get(i).is_some_and(|t| self.updates.contains_key(&t.stem.to_lowercase())) {
+                        self.migrate_news(i);
+                    }
+                }
+            }
+            Some("clear") => self.selected.clear(),
+            _ => {}
+        }
         if let Some(i) = update {
             self.migrate_news(i);
         }
@@ -906,10 +1306,10 @@ impl App {
     /// and files that are newer or of another size in the source (these are replaced)
     fn migrate_news(&mut self, index: usize) {
         let Some(t) = self.sources.get(index) else { return };
-        let vpx = t.vpx.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let Some(folder) = self.target_data.as_ref().and_then(|tg| tg.vpx_names.get(&vpx)).cloned() else { return };
+        let Some((folder, main)) = self.placement(t) else { return };
         let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let plan = self.plan_for(t, &name);
+        let plan = self.plan_for(t, &name, main);
+        let source_vpx = t.vpx.clone();
         let files: Vec<(PathBuf, PathBuf)> = plan.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         let abs: Vec<(PathBuf, PathBuf)> = files.iter().map(|(s, r)| (s.clone(), folder.join(r))).collect();
         let changed = plan::changed(&abs);
@@ -926,14 +1326,16 @@ impl App {
         for text in &texts {
             self.msg(theme::LIGHT_GREEN, format!("     {text}"));
         }
+        // the folder it is in and its role there are noted, so that later updates use them too
+        self.links.set(&source_vpx, Link { folder: folder.clone(), main });
         self.send_job(copy::Job { table, dest: folder, files, overwrite: true });
     }
 
     fn target_list(&mut self, ui: &mut egui::Ui) {
-        let dragging = egui::DragAndDrop::payload::<DragTable>(ui.ctx()).map(|d| d.0);
+        let dragging: Option<Vec<usize>> = egui::DragAndDrop::payload::<DragTables>(ui.ctx()).map(|d| d.0.clone());
         let target_ok = Path::new(self.target.trim()).is_dir();
-        let mut drop: Option<(usize, Option<PathBuf>)> = None;
-        let (mut toggle, mut launch): (Option<PathBuf>, Option<PathBuf>) = (None, None);
+        let mut drop: Option<(Vec<usize>, Option<PathBuf>)> = None;
+        let (mut toggle, mut launch, mut select): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
         theme::card(ui, theme::ORANGE, |ui| {
             ui.horizontal(|ui| {
                 theme::heading(ui, "Ziel-Folder", theme::ORANGE);
@@ -949,7 +1351,7 @@ impl App {
 
             // the drop zone for a new folder
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::hover());
-            let hover = target_ok && resp.dnd_hover_payload::<DragTable>().is_some();
+            let hover = target_ok && resp.dnd_hover_payload::<DragTables>().is_some();
             let painter = ui.painter();
             let (fill, stroke) = if hover {
                 (theme::PINK.gamma_multiply(0.35), egui::Stroke::new(2.0, theme::PINK))
@@ -960,8 +1362,11 @@ impl App {
             };
             painter.rect(rect, 10.0, fill, stroke, egui::StrokeKind::Inside);
             painter.text(rect.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, "+  Neuer Folder", egui::FontId::proportional(18.0), if target_ok { theme::BUTTON } else { theme::GRAY });
-            let sub = match (target_ok, dragging.and_then(|i| self.sources.get(i))) {
+            let one = dragging.as_ref().filter(|d| d.len() == 1).and_then(|d| self.sources.get(d[0]));
+            let many = dragging.as_ref().map_or(0, |d| d.len());
+            let sub = match (target_ok, one) {
                 (false, _) => "zuerst einen Target-Table-Folder wählen".to_string(),
+                (true, None) if hover && many > 1 => format!("{many} Tische in einen gemeinsamen Folder – Name und Haupttisch im nächsten Schritt"),
                 (true, Some(t)) if hover => {
                     let name = scan::folder_name(&t.stem);
                     if Path::new(self.target.trim()).join(&name).exists() {
@@ -974,8 +1379,8 @@ impl App {
             };
             painter.text(rect.center() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(12.0), theme::GRAY);
             if target_ok {
-                if let Some(d) = resp.dnd_release_payload::<DragTable>() {
-                    drop = Some((d.0, None));
+                if let Some(d) = resp.dnd_release_payload::<DragTables>() {
+                    drop = Some((d.0.clone(), None));
                 }
             }
             ui.add_space(4.0);
@@ -1005,10 +1410,13 @@ impl App {
                 for &(fi, ti) in &rows[range] {
                     let f = &target.folders[fi];
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
-                    let hover = resp.dnd_hover_payload::<DragTable>().is_some();
+                    let hover = resp.dnd_hover_payload::<DragTables>().is_some();
                     let painter = ui.painter_at(rect);
+                    let chosen = ti.is_none() && self.sel_folder.as_ref() == Some(&f.path);
                     if hover {
                         painter.rect(rect, 5.0, theme::PINK.gamma_multiply(0.35), egui::Stroke::new(1.5, theme::PINK), egui::StrokeKind::Inside);
+                    } else if chosen {
+                        painter.rect(rect, 5.0, theme::ORANGE.gamma_multiply(0.25), egui::Stroke::new(1.0, theme::ORANGE), egui::StrokeKind::Inside);
                     } else if resp.hovered() {
                         painter.rect_filled(rect, 5.0, Color32::from_rgb(0x12, 0x35, 0x26));
                     }
@@ -1016,8 +1424,8 @@ impl App {
                     let font = egui::FontId::proportional(14.0);
                     let small = egui::FontId::proportional(12.0);
                     // a dropped table goes into the folder, also when dropped on one of its tables
-                    if let Some(d) = resp.dnd_release_payload::<DragTable>() {
-                        drop = Some((d.0, Some(f.path.clone())));
+                    if let Some(d) = resp.dnd_release_payload::<DragTables>() {
+                        drop = Some((d.0.clone(), Some(f.path.clone())));
                     }
                     match ti {
                         None => {
@@ -1032,17 +1440,27 @@ impl App {
                             painter.text(egui::pos2(rect.left() + 6.0, y), egui::Align2::LEFT_CENTER, arrow, font.clone(), theme::ORANGE);
                             let clip = egui::Rect::from_min_max(rect.min, egui::pos2(r.left() - 10.0, rect.max.y));
                             ui.painter_at(clip).text(egui::pos2(rect.left() + 22.0, y), egui::Align2::LEFT_CENTER, &f.name, font, Color32::WHITE);
-                            if resp.clicked() && !f.tables.is_empty() {
+                            // the arrow opens the folder, the name selects it
+                            let on_arrow = resp.interact_pointer_pos().is_some_and(|p| p.x < rect.left() + 20.0);
+                            if !f.tables.is_empty() && (resp.double_clicked() || (resp.clicked() && on_arrow)) {
                                 toggle = Some(f.path.clone());
+                            } else if resp.clicked() {
+                                select = Some(f.path.clone());
                             }
                             if dragging.is_none() {
-                                resp.on_hover_text(RichText::new(f.path.display().to_string()).color(theme::GRAY));
+                                resp.on_hover_text(RichText::new(format!("{}\nKlick: auswählen · Pfeil oder Doppelklick: aufklappen", f.path.display())).color(theme::GRAY));
                             }
                         }
                         Some(ti) => {
                             let table = &f.tables[ti];
                             painter.text(egui::pos2(rect.left() + 26.0, y), egui::Align2::LEFT_CENTER, "▸", font.clone(), theme::GREEN);
-                            ui.painter_at(rect.shrink2(Vec2::new(6.0, 0.0))).text(egui::pos2(rect.left() + 44.0, y), egui::Align2::LEFT_CENTER, table, font, theme::GREEN);
+                            let mut right = rect.right() - 6.0;
+                            if f.tables.len() > 1 && self.is_main(&f.path, &table.to_lowercase()) {
+                                let r = painter.text(egui::pos2(right, y), egui::Align2::RIGHT_CENTER, "Haupttisch", small.clone(), theme::YELLOW);
+                                right = r.left() - 8.0;
+                            }
+                            let clip = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y));
+                            ui.painter_at(clip).text(egui::pos2(rect.left() + 44.0, y), egui::Align2::LEFT_CENTER, table, font, theme::GREEN);
                             if resp.double_clicked() {
                                 launch = Some(f.path.join(table));
                             }
@@ -1062,8 +1480,13 @@ impl App {
         if let Some(t) = launch {
             self.launch(&t);
         }
-        if let Some((i, dest)) = drop {
-            self.request_copy(i, dest);
+        if let Some(f) = select {
+            self.sel_folder = if self.sel_folder.as_ref() == Some(&f) { None } else { Some(f) };
+        }
+        match drop {
+            Some((tables, None)) => self.drop_on_new(tables),
+            Some((tables, Some(dest))) => self.request_batch(tables, None, dest),
+            None => {}
         }
     }
 
@@ -1083,13 +1506,21 @@ impl App {
             return;
         };
         // the plan of every migrated table, for the folder it is in (made here: needs no file access)
+        let _ = target;
         let mut jobs: Vec<(String, Vec<(PathBuf, PathBuf)>)> = Vec::new();
+        let mut to_note: Vec<(PathBuf, Link)> = Vec::new();
         for t in &self.sources {
-            let vpx = t.vpx.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let Some(folder) = target.vpx_names.get(&vpx) else { continue };
+            let Some((folder, main)) = self.placement(t) else { continue };
+            if self.links.get(&t.vpx).is_none_or(|l| l.folder != folder) {
+                to_note.push((t.vpx.clone(), Link { folder: folder.clone(), main }));
+            }
             let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let plan = self.plan_for(t, &name);
+            let plan = self.plan_for(t, &name, main);
             jobs.push((t.stem.to_lowercase(), plan.items.into_iter().map(|(_, i)| (i.src, folder.join(i.rel))).collect()));
+        }
+        // tables migrated by an older version: their folder and role are noted now
+        for (src, link) in to_note {
+            self.links.set(&src, link);
         }
         let (generation, tx, ctx) = (self.updates_gen, self.scan_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
@@ -1150,12 +1581,18 @@ impl App {
 
     /// The name of the dragged table follows the mouse
     fn drag_label(&self, ctx: &egui::Context) {
-        let Some(d) = egui::DragAndDrop::payload::<DragTable>(ctx) else { return };
-        let Some(t) = self.sources.get(d.0) else { return };
+        let Some(d) = egui::DragAndDrop::payload::<DragTables>(ctx) else { return };
+        let text = match d.0.as_slice() {
+            [i] => match self.sources.get(*i) {
+                Some(t) => t.stem.clone(),
+                None => return,
+            },
+            many => format!("{} Tische", many.len()),
+        };
         let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("drag_label")));
-        let galley = painter.layout_no_wrap(t.stem.clone(), egui::FontId::proportional(14.0), Color32::WHITE);
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::WHITE);
         let rect = egui::Rect::from_min_size(pos + Vec2::new(14.0, 6.0), galley.size()).expand2(Vec2::new(10.0, 5.0));
         painter.rect(rect, 8.0, Color32::from_rgb(0x2a, 0x08, 0x1a), egui::Stroke::new(1.5, theme::PINK), egui::StrokeKind::Outside);
         painter.galley(rect.min + Vec2::new(10.0, 5.0), galley, Color32::WHITE);
@@ -1210,6 +1647,7 @@ impl eframe::App for App {
             });
         });
         self.conflict_dialog(&ctx);
+        self.new_folder_dialog(&ctx);
         self.drag_label(&ctx);
         self.save_config();
     }
@@ -1310,7 +1748,7 @@ mod tests {
         let mut o = plan::Options::default();
         o.nvram = true;
         let folder = scan::folder_name(&t.stem);
-        let p = plan::plan(t, &folder, all, &o);
+        let p = plan::plan(t, &folder, true, all, &o);
         assert_eq!(
             rels(&p),
             [
@@ -1336,7 +1774,14 @@ mod tests {
         let mut few = plan::Options::default();
         (few.ini, few.info, few.vbs, few.other, few.rom, few.media) = (false, false, false, false, false, [false; MEDIA.len()]);
         (few.altsound, few.altcolor, few.pup) = (false, false, false);
-        let p2 = plan::plan(t, "Anderer Ordner", all, &few);
+        let p2 = plan::plan(t, "Anderer Ordner", true, all, &few);
+        // as a side table of a folder: its own backglass name, no .info, no media
+        let side = plan::plan(t, "Gemeinsam", false, all, &o);
+        let side_rels = rels(&side);
+        assert!(side_rels.contains(&"Dr. Dude (Bally 1990).directb2s".to_string()), "{side_rels:?}");
+        assert!(!side_rels.iter().any(|r| r.ends_with(".info") || r.starts_with("medias")), "{side_rels:?}");
+        assert!(side_rels.contains(&"pinmame/roms/dd_p7.zip".to_string()));
+        assert_eq!(side.left_out.len(), 2);
         assert_eq!(rels(&p2), ["Anderer Ordner.directb2s", "Dr. Dude (Bally 1990).vpx"]);
 
         // copy
@@ -1376,7 +1821,7 @@ mod tests {
         tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, skipped: 16, .. })));
         let other = &tables[1];
-        let po = plan::plan(other, "Bestehend", plan::Sources { media: Some(&media), pinmame: Some(&pm), pup: Some(&pup), ..Default::default() }, &o);
+        let po = plan::plan(other, "Bestehend", true, plan::Sources { media: Some(&media), pinmame: Some(&pm), pup: Some(&pup), ..Default::default() }, &o);
         assert!(po.missing.iter().any(|m| m.contains("nicht in der Popper")));
         let files_o: Vec<(PathBuf, PathBuf)> = po.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         tx.send(copy::Job { table: "y".into(), dest: d.join("dst/Bestehend"), files: files_o, overwrite: true }).unwrap();
@@ -1424,7 +1869,7 @@ mod tests {
         eprintln!("  script: {info:?}");
         let pup = scan::scan_pup(Path::new(r"P:\PinUPPlayer\PUPVideos")).ok();
         let sources = plan::Sources { game: Some(g), script: info.as_ref(), media: Some(&m), pinmame: pm.as_ref(), pup: pup.as_ref() };
-        let p = plan::plan(t, &t.stem, sources, &plan::Options::default());
+        let p = plan::plan(t, &t.stem, true, sources, &plan::Options::default());
         for (_, i) in &p.items {
             eprintln!("  {}  <-  {}", i.rel.display(), i.src.display());
         }

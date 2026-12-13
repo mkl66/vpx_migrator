@@ -37,6 +37,15 @@ pub struct Target {
     pub folders: Vec<TargetFolder>,
     /// File names (lower case) of all .vpx files in the folders -> the folder it is in
     pub vpx_names: HashMap<String, PathBuf>,
+    /// (folder, .vpx file name lower case) of all tables
+    pub pairs: std::collections::HashSet<(PathBuf, String)>,
+}
+
+impl Target {
+    /// Whether table 'vpx' (file name) is in 'folder'
+    pub fn has(&self, folder: &Path, vpx: &str) -> bool {
+        self.pairs.contains(&(folder.to_path_buf(), vpx.to_lowercase()))
+    }
 }
 
 fn is_vpx(p: &Path) -> bool {
@@ -79,6 +88,7 @@ pub fn scan_target(dir: &Path) -> Result<Target, String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut folders = Vec::new();
     let mut vpx_names = HashMap::new();
+    let mut pairs = std::collections::HashSet::new();
     for entry in entries.flatten() {
         if !entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
@@ -90,12 +100,13 @@ pub fn scan_target(dir: &Path) -> Result<Target, String> {
         tables.sort_by_cached_key(|t| sort_key(t));
         for t in &tables {
             vpx_names.insert(t.to_lowercase(), path.clone());
+            pairs.insert((path.clone(), t.to_lowercase()));
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         folders.push(TargetFolder { name, path, tables });
     }
     folders.sort_by_cached_key(|f| sort_key(&f.name));
-    Ok(Target { folders, vpx_names })
+    Ok(Target { folders, vpx_names, pairs })
 }
 
 /// What Popper knows of a table
