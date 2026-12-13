@@ -665,6 +665,7 @@ impl App {
 
     fn source_list(&mut self, ui: &mut egui::Ui) {
         let dragging = egui::DragAndDrop::payload::<DragTable>(ui.ctx()).map(|d| d.0);
+        let mut update: Option<usize> = None;
         theme::card(ui, theme::PINK, |ui| {
             ui.horizontal(|ui| {
                 theme::heading(ui, "Quell-Tische", theme::PINK);
@@ -705,7 +706,7 @@ impl App {
                 for &i in &shown[range] {
                     let t = &self.sources[i];
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
-                    let resp = ui.interact(rect, Id::unique(("src", i)), Sense::drag());
+                    let resp = ui.interact(rect, Id::unique(("src", i)), Sense::click_and_drag());
                     resp.dnd_set_drag_payload(DragTable(i));
                     let name = t.vpx.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                     let done = migrated.is_some_and(|m| m.contains_key(&name));
@@ -754,6 +755,9 @@ impl App {
                         _ => Color32::WHITE,
                     };
                     ui.painter_at(clip).text(egui::pos2(rect.left() + 24.0, y), egui::Align2::LEFT_CENTER, &t.stem, font, color);
+                    if news.is_some() && resp.double_clicked() {
+                        update = Some(i);
+                    }
                     resp.on_hover_ui(|ui| {
                         ui.label(RichText::new(&t.stem).strong().color(Color32::WHITE));
                         match game {
@@ -773,6 +777,7 @@ impl App {
                             for n in news {
                                 ui.label(RichText::new(format!("  {n}")).color(theme::LIGHT_GREEN));
                             }
+                            ui.label(RichText::new("Doppelklick: das Neue migrieren").strong().color(theme::LIGHT_GREEN));
                         }
                         ui.label(RichText::new(format!("Wird kopiert nach „{folder}“:")).color(theme::GRAY));
                         for (kind, item) in &plan.items {
@@ -791,6 +796,34 @@ impl App {
                 }
             });
         });
+        if let Some(i) = update {
+            self.migrate_news(i);
+        }
+    }
+
+    /// Copies what is new in the source of a migrated table into its folder: files missing there,
+    /// and files that are newer or of another size in the source (these are replaced)
+    fn migrate_news(&mut self, index: usize) {
+        let Some(t) = self.sources.get(index) else { return };
+        let vpx = t.vpx.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let Some(folder) = self.target_data.as_ref().and_then(|tg| tg.vpx_names.get(&vpx)).cloned() else { return };
+        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let plan = self.plan_for(t, &name);
+        let files: Vec<(PathBuf, PathBuf)> = plan.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
+        let abs: Vec<(PathBuf, PathBuf)> = files.iter().map(|(s, r)| (s.clone(), folder.join(r))).collect();
+        let changed = plan::changed(&abs);
+        let table = t.stem.clone();
+        if changed.is_empty() {
+            self.msg(theme::GRAY, format!("{table}: nichts Neues in der Quelle"));
+            self.updates_dirty = true;
+            return;
+        }
+        let files = changed.iter().map(|(i, _)| files[*i].clone()).collect();
+        self.msg(theme::LIGHT_GREEN, format!("Aktualisiere {table}:"));
+        for (_, text) in &changed {
+            self.msg(theme::LIGHT_GREEN, format!("     {text}"));
+        }
+        self.send_job(copy::Job { table, dest: folder, files, overwrite: true });
     }
 
     fn target_list(&mut self, ui: &mut egui::Ui) {

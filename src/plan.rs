@@ -177,12 +177,17 @@ pub fn plan(t: &SourceTable, folder: &str, game: Option<&PopperGame>, media: Opt
 /// What is new in the source since a table was migrated: files of the plan (src, dst) that are
 /// missing in the target, or differ in size, or are newer in the source. Reads the file system.
 pub fn changes(files: &[(PathBuf, PathBuf)]) -> Vec<String> {
+    changed(files).into_iter().map(|(_, text)| text).collect()
+}
+
+/// Like 'changes', with the index in 'files' of each changed file
+pub fn changed(files: &[(PathBuf, PathBuf)]) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    for (src, dst) in files {
+    for (i, (src, dst)) in files.iter().enumerate() {
         let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let Ok(s) = src.metadata() else { continue };
         match dst.metadata() {
-            Err(_) => out.push(format!("noch nicht migriert: {name}")),
+            Err(_) => out.push((i, format!("noch nicht migriert: {name}"))),
             Ok(d) => {
                 let newer = match (s.modified(), d.modified()) {
                     // a little tolerance for file systems with coarse times
@@ -190,7 +195,7 @@ pub fn changes(files: &[(PathBuf, PathBuf)]) -> Vec<String> {
                     _ => false,
                 };
                 if newer || s.len() != d.len() {
-                    out.push(format!("in der Quelle neuer: {name}"));
+                    out.push((i, format!("in der Quelle neuer: {name}")));
                 }
             }
         }
