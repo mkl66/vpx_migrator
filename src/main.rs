@@ -12,10 +12,12 @@
 mod copy;
 mod plan;
 mod scan;
+mod script;
 mod theme;
 
 use eframe::egui::{self, Color32, Id, RichText, Sense, Vec2};
-use scan::{MEDIA, MediaIndex, PinMame, PopperGame, SourceTable, Target, TargetFolder};
+use scan::{MEDIA, MediaIndex, PinMame, PopperGame, PupIndex, SourceTable, Target, TargetFolder};
+use script::ScriptInfo;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +32,9 @@ enum ScanMsg {
     Target(u64, Result<Target, String>),
     Media(u64, Result<MediaIndex, String>),
     PinMame(u64, Result<PinMame, String>),
+    Pup(u64, Result<PupIndex, String>),
+    /// What the scripts of the source tables tell: table (lower case) -> info
+    Scripts(u64, HashMap<String, ScriptInfo>),
     /// What is new in the source of migrated tables: table (lower case) -> changes
     Updates(u64, HashMap<String, Vec<String>>),
 }
@@ -100,12 +105,21 @@ struct App {
     vpx_exe: String,
     popper_db: String,
     media_path: String,
-    /// The ROM folder; empty: VPinMAME\roms beside the VPX exe
-    rom_path: String,
+    /// The PinMAME folder (with roms, nvram, altsound, altcolor); empty: VPinMAME beside the VPX exe
+    pinmame_path: String,
+    /// The PuP packs (PinUPSystem\PUPVideos)
+    pup_path: String,
     opts: plan::Options,
     saved_config: String,
     media: Scanned<MediaIndex>,
     pinmame: Scanned<PinMame>,
+    pup: Scanned<PupIndex>,
+    /// What the scripts of the source tables tell (table name lower case)
+    scripts: HashMap<String, ScriptInfo>,
+    scripts_gen: u64,
+    scripts_busy: bool,
+    /// Tables read / to read
+    scripts_progress: Arc<(std::sync::atomic::AtomicUsize, std::sync::atomic::AtomicUsize)>,
     // source folder
     sources: Vec<SourceTable>,
     source_for: String,
@@ -176,11 +190,17 @@ impl App {
             vpx_exe: String::new(),
             popper_db: String::new(),
             media_path: String::new(),
-            rom_path: String::new(),
+            pinmame_path: String::new(),
+            pup_path: String::new(),
             opts: plan::Options::default(),
             saved_config: String::new(),
             media: Scanned::default(),
             pinmame: Scanned::default(),
+            pup: Scanned::default(),
+            scripts: HashMap::new(),
+            scripts_gen: 0,
+            scripts_busy: false,
+            scripts_progress: Default::default(),
             sources: Vec::new(),
             source_for: String::new(),
             source_gen: 0,
@@ -222,7 +242,14 @@ impl App {
                     "vpx_exe" => app.vpx_exe = v.into(),
                     "popper_db" => app.popper_db = v.into(),
                     "media" => app.media_path = v.into(),
-                    "roms" => app.rom_path = v.into(),
+                    "pinmame" => app.pinmame_path = v.into(),
+                    "pupvideos" => app.pup_path = v.into(),
+                    // up to 0.2: the ROM folder, VPinMAME\roms
+                    "roms" if app.pinmame_path.is_empty() && !v.is_empty() => {
+                        let p = Path::new(v);
+                        let is_roms = p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("roms") || n.eq_ignore_ascii_case("rom"));
+                        app.pinmame_path = if is_roms { p.parent().map(|d| d.display().to_string()).unwrap_or_default() } else { v.into() };
+                    }
                     _ => {
                         for (key, value) in app.opts.fields() {
                             if key == k {
@@ -238,7 +265,7 @@ impl App {
     }
 
     fn config_text(&self) -> String {
-        let mut text = format!("source={}\ntarget={}\nvpx_exe={}\npopper_db={}\nmedia={}\nroms={}\n", self.source.trim(), self.target.trim(), self.vpx_exe.trim(), self.popper_db.trim(), self.media_path.trim(), self.rom_path.trim());
+        let mut text = format!("source={}\ntarget={}\nvpx_exe={}\npopper_db={}\nmedia={}\npinmame={}\npupvideos={}\n", self.source.trim(), self.target.trim(), self.vpx_exe.trim(), self.popper_db.trim(), self.media_path.trim(), self.pinmame_path.trim(), self.pup_path.trim());
         let mut opts = self.opts.clone();
         for (k, v) in opts.fields() {
             text += &format!("{k}={}\n", if *v { 1 } else { 0 });
@@ -294,13 +321,41 @@ impl App {
     }
 
     /// The ROM folder in use: the one set, else VPinMAME\roms beside the VPX exe
-    fn rom_dir(&self) -> Option<PathBuf> {
-        let set = self.rom_path.trim();
-        if set.is_empty() { scan::default_rom_dir(Path::new(self.vpx_exe.trim())) } else { Some(PathBuf::from(set)) }
+    fn pinmame_dir(&self) -> Option<PathBuf> {
+        let set = self.pinmame_path.trim();
+        if set.is_empty() { scan::default_pinmame_dir(Path::new(self.vpx_exe.trim())) } else { Some(PathBuf::from(set)) }
+    }
+
+    fn scan_pup(&mut self) {
+        let (generation, dir, tx) = (self.pup.start(), PathBuf::from(self.pup_path.trim()), self.scan_tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(ScanMsg::Pup(generation, scan::scan_pup(&dir)));
+        });
+    }
+
+    /// Reads the scripts of all source tables in the background (unchanged ones come from a cache file)
+    fn scan_scripts(&mut self) {
+        self.scripts_gen += 1;
+        self.scripts_busy = true;
+        let tables: Vec<(String, PathBuf)> = self.sources.iter().map(|t| (t.stem.to_lowercase(), t.vpx.clone())).collect();
+        let progress = Arc::new((std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(tables.len())));
+        self.scripts_progress = progress.clone();
+        let (generation, tx, ctx) = (self.scripts_gen, self.scan_tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let mut cache = script::Cache::load(config_file().map(|f| f.with_file_name("scripts.tsv")));
+            let mut out = HashMap::new();
+            for (key, vpx) in tables {
+                out.insert(key, cache.get(&vpx));
+                progress.0.fetch_add(1, Ordering::Relaxed);
+            }
+            cache.save();
+            let _ = tx.send(ScanMsg::Scripts(generation, out));
+            ctx.request_repaint();
+        });
     }
 
     fn scan_pinmame(&mut self) {
-        let Some(dir) = self.rom_dir() else { return };
+        let Some(dir) = self.pinmame_dir() else { return };
         let (generation, tx) = (self.pinmame.start(), self.scan_tx.clone());
         std::thread::spawn(move || {
             let _ = tx.send(ScanMsg::PinMame(generation, scan::scan_pinmame(&dir)));
@@ -335,9 +390,13 @@ impl App {
         if self.media.new_path(&m) && !m.is_empty() {
             self.scan_media();
         }
-        let roms = format!("{}|{}", self.rom_path.trim(), self.vpx_exe.trim());
-        if self.pinmame.new_path(&roms) {
+        let pm = format!("{}|{}", self.pinmame_path.trim(), self.vpx_exe.trim());
+        if self.pinmame.new_path(&pm) {
             self.scan_pinmame();
+        }
+        let pup = self.pup_path.trim().to_string();
+        if self.pup.new_path(&pup) && !pup.is_empty() {
+            self.scan_pup();
         }
         let db = self.popper_db.trim().to_string();
         if db != self.popper_for {
@@ -362,7 +421,10 @@ impl App {
                 ScanMsg::Source(g, r) if g == self.source_gen => {
                     self.source_scanning = false;
                     match r {
-                        Ok(t) => self.sources = t,
+                        Ok(t) => {
+                            self.sources = t;
+                            self.scan_scripts();
+                        }
                         Err(e) => self.source_err = Some(e),
                     }
                     self.updates_dirty = true;
@@ -381,6 +443,15 @@ impl App {
                 }
                 ScanMsg::PinMame(g, r) => {
                     self.pinmame.receive(g, r);
+                    self.updates_dirty = true;
+                }
+                ScanMsg::Pup(g, r) => {
+                    self.pup.receive(g, r);
+                    self.updates_dirty = true;
+                }
+                ScanMsg::Scripts(g, s) if g == self.scripts_gen => {
+                    self.scripts = s;
+                    self.scripts_busy = false;
                     self.updates_dirty = true;
                 }
                 ScanMsg::Updates(g, u) if g == self.updates_gen => self.updates = u,
@@ -453,7 +524,9 @@ impl App {
     /// A table was dropped: onto "Neuer Folder" (dest = None) or onto a folder
     /// What would be copied of table 't' into a folder named 'folder'
     fn plan_for(&self, t: &SourceTable, folder: &str) -> plan::Plan {
-        plan::plan(t, folder, self.popper.get(&t.stem.to_lowercase()), self.media.data.as_ref(), self.pinmame.data.as_ref(), &self.opts)
+        let key = t.stem.to_lowercase();
+        let sources = plan::Sources { game: self.popper.get(&key), script: self.scripts.get(&key), media: self.media.data.as_ref(), pinmame: self.pinmame.data.as_ref(), pup: self.pup.data.as_ref() };
+        plan::plan(t, folder, sources, &self.opts)
     }
 
     fn request_copy(&mut self, index: usize, dest: Option<PathBuf>) {
@@ -551,6 +624,9 @@ impl App {
             (theme::RED, "✖ Ordner nicht gefunden".into())
         } else if self.source_scanning {
             (theme::YELLOW, "lese ...".into())
+        } else if self.scripts_busy {
+            let (done, all) = (self.scripts_progress.0.load(Ordering::Relaxed), self.scripts_progress.1.load(Ordering::Relaxed));
+            (theme::YELLOW, format!("lese Scripts {done}/{all}"))
         } else {
             (theme::GREEN, format!("✔ {} Tische", self.sources.len()))
         };
@@ -574,8 +650,8 @@ impl App {
             (theme::GREEN, "✔ gefunden".into())
         };
         let rom_status = if let Some(pm) = &self.pinmame.data {
-            let from = if self.rom_path.trim().is_empty() { format!(" (aus {})", pm.roms_dir.display()) } else { String::new() };
-            (theme::GREEN, format!("✔ {} ROMs, {} NVRAM{from}", pm.roms.len(), pm.nvrams.len()))
+            let from = if self.pinmame_path.trim().is_empty() { format!(" (aus {})", pm.dir.display()) } else { String::new() };
+            (theme::GREEN, format!("✔ {} ROMs, {} AltSound, {} AltColor{from}", pm.roms.len(), pm.altsound.len(), pm.altcolor.len()))
         } else if let Some(e) = &self.pinmame.error {
             (theme::RED, format!("✖ {e}"))
         } else if self.pinmame.busy {
@@ -592,6 +668,15 @@ impl App {
         } else {
             (theme::GREEN, format!("✔ {} Spiele", self.popper.len()))
         };
+        let pup_status = if self.pup_path.trim().is_empty() {
+            (theme::GRAY, String::new())
+        } else if let Some(e) = &self.pup.error {
+            (theme::RED, format!("✖ {e}"))
+        } else if let Some(p) = &self.pup.data {
+            (theme::GREEN, format!("✔ {} PuP-Packs", p.packs.len()))
+        } else {
+            (theme::YELLOW, "lese ...".into())
+        };
         let media_status = if self.media_path.trim().is_empty() {
             (theme::GRAY, String::new())
         } else if let Some(e) = &self.media.error {
@@ -603,13 +688,14 @@ impl App {
         };
 
         theme::card(ui, theme::CYAN, |ui| {
-            let rows: [(&str, &mut String, Kind, (Color32, String)); 6] = [
+            let rows: [(&str, &mut String, Kind, (Color32, String)); 7] = [
                 ("Source-Table-Folder:", &mut self.source, Kind::Folder, src_status),
                 ("Target-Table-Folder:", &mut self.target, Kind::Folder, tgt_status),
                 ("VPX Exe:", &mut self.vpx_exe, Kind::Exe, exe_status),
                 ("PinUP Popper Datenbank:", &mut self.popper_db, Kind::Database, db_status),
                 ("PinUP Popper Medien:", &mut self.media_path, Kind::Folder, media_status),
-                ("ROM-Ordner:", &mut self.rom_path, Kind::Folder, rom_status),
+                ("PinMAME-Ordner:", &mut self.pinmame_path, Kind::Folder, rom_status),
+                ("PuP-Videos:", &mut self.pup_path, Kind::Folder, pup_status),
             ];
             let (label_w, button_w, status_w) = (185.0, 86.0, 170.0);
             for (label, value, kind, (color, status)) in rows {
@@ -653,12 +739,17 @@ impl App {
                 ui.label(RichText::new("PinMAME:").strong().color(theme::YELLOW));
                 ui.checkbox(&mut o.rom, "ROM");
                 ui.checkbox(&mut o.nvram, "NVRAM (Highscores)");
+                ui.checkbox(&mut o.altsound, "AltSound");
+                ui.checkbox(&mut o.altcolor, "AltColor");
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Medien:").strong().color(theme::YELLOW));
                 for (i, (.., label, _)) in MEDIA.iter().enumerate() {
                     ui.checkbox(&mut o.media[i], *label);
                 }
+                ui.add_space(16.0);
+                ui.label(RichText::new("PuP:").strong().color(theme::YELLOW));
+                ui.checkbox(&mut o.pup, "PuP-Pack");
             });
         });
     }
@@ -743,9 +834,16 @@ impl App {
                         let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, comp, small.clone(), theme::TEAL);
                         x = r.left() - 12.0;
                     }
-                    if let Some(g) = game.filter(|g| !g.rom.is_empty()) {
-                        let found = self.pinmame.data.as_ref().is_none_or(|pm| pm.roms.contains(&g.rom.to_lowercase()));
-                        let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, &g.rom, small.clone(), if found { theme::CYAN } else { theme::RED });
+                    for (kind, tag, tag_color) in [(plan::Kind::Pup, "PuP", theme::PINK), (plan::Kind::AltColor, "AC", theme::YELLOW), (plan::Kind::AltSound, "AS", theme::YELLOW)] {
+                        if plan.has(kind) {
+                            let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, tag, small.clone(), tag_color);
+                            x = r.left() - 8.0;
+                        }
+                    }
+                    let script_rom = self.scripts.get(&t.stem.to_lowercase()).and_then(|s| s.rom.as_deref());
+                    if let Some(rom) = game.map(|g| g.rom.as_str()).filter(|r| !r.is_empty()).or(script_rom) {
+                        let found = self.pinmame.data.as_ref().is_none_or(|pm| pm.roms.contains(&rom.to_lowercase()));
+                        let r = painter.text(egui::pos2(x - 4.0, y), egui::Align2::RIGHT_CENTER, rom, small.clone(), if found { theme::CYAN } else { theme::RED });
                         x = r.left() - 12.0;
                     }
                     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(x.max(rect.left() + 40.0), rect.max.y));
@@ -786,8 +884,11 @@ impl App {
                                 plan::Kind::Side => theme::TEAL,
                                 plan::Kind::Rom => theme::CYAN,
                                 plan::Kind::Media => theme::ORANGE,
+                                plan::Kind::AltSound | plan::Kind::AltColor => theme::YELLOW,
+                                plan::Kind::Pup => theme::PINK,
                             };
-                            ui.label(RichText::new(format!("  {}", item.rel.display())).color(color));
+                            let folder_mark = if kind.is_folder() { "\\  (Ordner)" } else { "" };
+                            ui.label(RichText::new(format!("  {}{folder_mark}", item.rel.display())).color(color));
                         }
                         for m in &plan.missing {
                             ui.label(RichText::new(format!("  ✖ {m}")).color(theme::RED));
@@ -812,15 +913,17 @@ impl App {
         let files: Vec<(PathBuf, PathBuf)> = plan.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         let abs: Vec<(PathBuf, PathBuf)> = files.iter().map(|(s, r)| (s.clone(), folder.join(r))).collect();
         let changed = plan::changed(&abs);
+        let texts = plan::describe(&abs, &changed);
         let table = t.stem.clone();
         if changed.is_empty() {
             self.msg(theme::GRAY, format!("{table}: nichts Neues in der Quelle"));
             self.updates_dirty = true;
             return;
         }
-        let files = changed.iter().map(|(i, _)| files[*i].clone()).collect();
+        // only the changed files, also of folders (a PuP pack is not copied again as a whole)
+        let files = changed.iter().filter_map(|c| c.dst.strip_prefix(&folder).ok().map(|rel| (c.src.clone(), rel.to_path_buf()))).collect();
         self.msg(theme::LIGHT_GREEN, format!("Aktualisiere {table}:"));
-        for (_, text) in &changed {
+        for text in &texts {
             self.msg(theme::LIGHT_GREEN, format!("     {text}"));
         }
         self.send_job(copy::Job { table, dest: folder, files, overwrite: true });
@@ -970,7 +1073,7 @@ impl App {
             self.updates_opts = self.opts.clone();
             self.updates_dirty = true;
         }
-        if !self.updates_dirty || self.source_scanning || self.target_scanning || self.media.busy || self.pinmame.busy {
+        if !self.updates_dirty || self.source_scanning || self.target_scanning || self.media.busy || self.pinmame.busy || self.pup.busy || self.scripts_busy {
             return;
         }
         self.updates_dirty = false;
@@ -1088,7 +1191,7 @@ impl eframe::App for App {
         self.follow_paths();
         self.poll();
         self.check_updates();
-        if self.busy.is_some() || self.source_scanning || self.target_scanning {
+        if self.busy.is_some() || self.source_scanning || self.target_scanning || self.scripts_busy {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
@@ -1136,7 +1239,7 @@ mod tests {
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("vpx_migrator_test_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        for sub in ["src", "dst/Bestehend", "vpx/VPinMAME/roms", "vpx/VPinMAME/nvram", "media/Wheel", "media/PlayField", "media/BackGlass", "media/Topper"] {
+        for sub in ["src", "dst/Bestehend", "vpx/VPinMAME/roms", "vpx/VPinMAME/nvram", "media/Wheel", "media/PlayField", "media/BackGlass", "media/Topper", "vpx/VPinMAME/altsound/dd_p7/sub", "vpx/VPinMAME/altcolor/dd_p7", "vpx/VPinMAME/altcolor/other", "pup/DrDudePack/videos"] {
             std::fs::create_dir_all(d.join(sub)).unwrap();
         }
         d
@@ -1176,6 +1279,12 @@ mod tests {
         w(d.join("vpx/VPinballX.exe"), b"exe");
         w(d.join("vpx/VPinMAME/roms/dd_p7.zip"), b"rom");
         w(d.join("vpx/VPinMAME/nvram/dd_p7.nv"), b"nv");
+        w(d.join("vpx/VPinMAME/altsound/dd_p7/altsound.csv"), b"csv");
+        w(d.join("vpx/VPinMAME/altsound/dd_p7/sub/a.ogg"), b"ogg");
+        w(d.join("vpx/VPinMAME/altcolor/dd_p7/dd_p7.cRZ"), b"serum");
+        w(d.join("vpx/VPinMAME/altcolor/other/pin2dmd.pal"), b"pal");
+        w(d.join("pup/DrDudePack/screens.pup"), b"pup");
+        w(d.join("pup/DrDudePack/videos/intro.mp4"), b"mp4");
         // Popper names media after GameName
         w(d.join("media/Wheel/Dr Dude.png"), b"wheel");
         w(d.join("media/Wheel/Dr Dude.apng"), b"wheel");
@@ -1190,13 +1299,18 @@ mod tests {
 
         let game = PopperGame { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "dd_p7".into() };
         let media = scan::scan_media(&d.join("media")).unwrap();
-        let rom_dir = scan::default_rom_dir(&d.join("vpx/VPinballX.exe")).expect("VPinMAME/roms beside the exe");
-        let pm = scan::scan_pinmame(&rom_dir).unwrap();
+        let pm_dir = scan::default_pinmame_dir(&d.join("vpx/VPinballX.exe")).expect("VPinMAME beside the exe");
+        let pm = scan::scan_pinmame(&pm_dir).unwrap();
         assert!(scan::scan_pinmame(&d.join("missing")).is_err());
+        assert_eq!(pm.altcolor.get("dd_p7"), Some(&("dd_p7".to_string(), true)));
+        assert_eq!(pm.altcolor.get("other"), Some(&("other".to_string(), false)));
+        let pup = scan::scan_pup(&d.join("pup")).unwrap();
+        let script = ScriptInfo { rom: None, pup: vec!["drdudepack".into()] };
+        let all = plan::Sources { game: Some(&game), script: Some(&script), media: Some(&media), pinmame: Some(&pm), pup: Some(&pup) };
         let mut o = plan::Options::default();
         o.nvram = true;
         let folder = scan::folder_name(&t.stem);
-        let p = plan::plan(t, &folder, Some(&game), Some(&media), Some(&pm), &o);
+        let p = plan::plan(t, &folder, all, &o);
         assert_eq!(
             rels(&p),
             [
@@ -1206,11 +1320,14 @@ mod tests {
                 "Dr. Dude (Bally 1990).txt",
                 "Dr. Dude (Bally 1990).vbs",
                 "Dr. Dude (Bally 1990).vpx",
+                "altsound/dd_p7",
                 "medias/(Playfield) Dr. Dude (Bally 1990).mp4",
                 "medias/(Wheel) Dr. Dude (Bally 1990).apng",
                 "medias/(Wheel) Dr. Dude (Bally 1990).png",
                 "pinmame/nvram/dd_p7.nv",
                 "pinmame/roms/dd_p7.zip",
+                "pupvideos/DrDudePack",
+                "serum/dd_p7",
             ]
         );
         assert_eq!(p.missing, ["kein Backglass-Video"]);
@@ -1218,7 +1335,8 @@ mod tests {
         // switched off parts are left out
         let mut few = plan::Options::default();
         (few.ini, few.info, few.vbs, few.other, few.rom, few.media) = (false, false, false, false, false, [false; MEDIA.len()]);
-        let p2 = plan::plan(t, "Anderer Ordner", Some(&game), Some(&media), Some(&pm), &few);
+        (few.altsound, few.altcolor, few.pup) = (false, false, false);
+        let p2 = plan::plan(t, "Anderer Ordner", all, &few);
         assert_eq!(rels(&p2), ["Anderer Ordner.directb2s", "Dr. Dude (Bally 1990).vpx"]);
 
         // copy
@@ -1227,10 +1345,13 @@ mod tests {
         let dest = d.join("dst").join(&folder);
         let files: Vec<(PathBuf, PathBuf)> = p.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         tx.send(copy::Job { table: t.stem.clone(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
-        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 11, skipped: 0, .. })));
+        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 16, skipped: 0, .. })));
         assert_eq!(std::fs::metadata(dest.join("Dr. Dude (Bally 1990).vpx")).unwrap().len(), 9_000_000);
         assert_eq!(std::fs::read(dest.join("pinmame/roms/dd_p7.zip")).unwrap(), b"rom");
         assert_eq!(std::fs::read(dest.join("medias/(Wheel) Dr. Dude (Bally 1990).apng")).unwrap(), b"wheel");
+        assert_eq!(std::fs::read(dest.join("altsound/dd_p7/sub/a.ogg")).unwrap(), b"ogg");
+        assert_eq!(std::fs::read(dest.join("serum/dd_p7/dd_p7.cRZ")).unwrap(), b"serum");
+        assert_eq!(std::fs::read(dest.join("pupvideos/DrDudePack/videos/intro.mp4")).unwrap(), b"mp4");
         let m_src = std::fs::metadata(src.join("Dr. Dude (Bally 1990).vpx")).unwrap().modified().unwrap();
         let m_dst = std::fs::metadata(dest.join("Dr. Dude (Bally 1990).vpx")).unwrap().modified().unwrap();
         assert_eq!(m_src, m_dst);
@@ -1244,12 +1365,18 @@ mod tests {
         let mut more = abs.clone();
         more.push((d.join("media/Topper/Dr Dude.mp4"), dest.join("medias/(Topper) Dr. Dude (Bally 1990).mp4")));
         assert_eq!(plan::changes(&more), ["in der Quelle neuer: Dr. Dude (Bally 1990).ini", "noch nicht migriert: (Topper) Dr. Dude (Bally 1990).mp4"]);
+        // a new file in a PuP pack: only that file is new
+        w(d.join("pup/DrDudePack/videos/new.mp4"), b"new");
+        let ch = plan::changed(&abs);
+        assert_eq!(ch.len(), 2);
+        assert!(ch.iter().any(|c| c.missing && c.dst.ends_with("pupvideos/DrDudePack/videos/new.mp4")));
+        assert!(plan::describe(&abs, &ch).contains(&"pupvideos\\DrDudePack: 1 Datei(en) – 1 noch nicht migriert".to_string()));
 
-        // again without overwrite: all skipped
+        // again without overwrite: only the new PuP file is copied, the rest is skipped
         tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
-        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 0, skipped: 11, .. })));
+        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, skipped: 16, .. })));
         let other = &tables[1];
-        let po = plan::plan(other, "Bestehend", None, Some(&media), Some(&pm), &o);
+        let po = plan::plan(other, "Bestehend", plan::Sources { media: Some(&media), pinmame: Some(&pm), pup: Some(&pup), ..Default::default() }, &o);
         assert!(po.missing.iter().any(|m| m.contains("nicht in der Popper")));
         let files_o: Vec<(PathBuf, PathBuf)> = po.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         tx.send(copy::Job { table: "y".into(), dest: d.join("dst/Bestehend"), files: files_o, overwrite: true }).unwrap();
@@ -1281,7 +1408,7 @@ mod tests {
         // read only: the Popper database and media of the collection on P:
         let db = Path::new(r"P:\PinUPPlayer\PUPDatabase.db");
         let media = Path::new(r"P:\PinUpMedia\SS");
-        let roms = Path::new(r"P:\VisualPinball\VPinMame\roms");
+        let pm_dir = Path::new(r"P:\VisualPinball\VPinMame");
         if !db.exists() || !media.exists() {
             return;
         }
@@ -1289,15 +1416,47 @@ mod tests {
         let g = games.get("250cc (inder 1992)").expect("250cc in Popper");
         assert_eq!(g.rom, "ind250cc");
         let m = scan::scan_media(media).unwrap();
-        let pm = scan::scan_pinmame(roms).ok();
+        let pm = scan::scan_pinmame(pm_dir).ok();
         let src = Path::new(r"P:\VisualPinball\Tables\SS");
         let tables = scan::scan_source(src).unwrap();
         let t = tables.iter().find(|t| t.stem == "250cc (Inder 1992)").unwrap();
-        let p = plan::plan(t, &t.stem, Some(g), Some(&m), pm.as_ref(), &plan::Options::default());
+        let info = script::read_script(&t.vpx).map(|s| script::parse(&s));
+        eprintln!("  script: {info:?}");
+        let pup = scan::scan_pup(Path::new(r"P:\PinUPPlayer\PUPVideos")).ok();
+        let sources = plan::Sources { game: Some(g), script: info.as_ref(), media: Some(&m), pinmame: pm.as_ref(), pup: pup.as_ref() };
+        let p = plan::plan(t, &t.stem, sources, &plan::Options::default());
         for (_, i) in &p.items {
             eprintln!("  {}  <-  {}", i.rel.display(), i.src.display());
         }
         eprintln!("  missing: {:?}  (VPinMAME: {})", p.missing, pm.map(|p| p.roms.len()).unwrap_or(0));
         assert!(p.count(plan::Kind::Media) >= 3);
+    }
+
+    /// Statistics over the real collection: how many PuP packs are found (run with --ignored)
+    #[test]
+    #[ignore]
+    fn survey_pup() {
+        let tables = scan::scan_source(Path::new(r"P:\VisualPinball\Tables\SS")).unwrap();
+        let pup = scan::scan_pup(Path::new(r"P:\PinUPPlayer\PUPVideos")).unwrap();
+        let (mut named, mut found, mut by_rom, mut locked) = (0, 0, 0, 0);
+        let mut not_found = Vec::new();
+        for t in tables.iter().step_by(5) {
+            let Some(script) = script::read_script(&t.vpx) else {
+                locked += 1;
+                continue;
+            };
+            let info = script::parse(&script);
+            let hit = info.pup.iter().find(|p| pup.packs.contains_key(&p.to_lowercase()));
+            if !info.pup.is_empty() {
+                named += 1;
+                if hit.is_some() { found += 1 } else { not_found.push(format!("{} {:?}", t.stem, info.pup)) }
+            } else if info.rom.as_ref().is_some_and(|r| pup.packs.contains_key(&r.to_lowercase())) {
+                by_rom += 1;
+            }
+        }
+        eprintln!("{} Tische: {named} nennen einen PuP-Pack, {found} davon gefunden, {by_rom} über die ROM, {locked} ohne lesbares Script", tables.len() / 5);
+        for n in not_found.iter().take(15) {
+            eprintln!("  nicht gefunden: {n}");
+        }
     }
 }

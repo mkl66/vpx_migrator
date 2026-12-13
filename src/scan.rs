@@ -183,48 +183,143 @@ pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
     Ok(MediaIndex { by_type, files })
 }
 
-/// The ROM folder (VPinMAME\roms) and the NVRAM folder beside it, and what is in them
+/// A subfolder of 'dir' with one of 'names', in any case of letters
+fn subdir(dir: &Path, names: &[&str]) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).find(|e| names.iter().any(|n| e.file_name().to_string_lossy().eq_ignore_ascii_case(n))).map(|e| e.path())
+}
+
+/// Whether there is a file in 'dir' or below
+fn has_files(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    let mut subdirs = Vec::new();
+    for e in rd.flatten() {
+        match e.file_type() {
+            Ok(t) if t.is_file() => return true,
+            Ok(t) if t.is_dir() => subdirs.push(e.path()),
+            _ => {}
+        }
+    }
+    subdirs.iter().any(|d| has_files(d))
+}
+
+/// The subfolders of 'dir' that are not empty (Popper makes an empty PuP folder for every ROM):
+/// lower case name -> name
+fn folders(dir: Option<&Path>) -> HashMap<String, String> {
+    dir.and_then(|d| std::fs::read_dir(d).ok())
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && has_files(&e.path()))
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .map(|n| (n.to_lowercase(), n))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The PinMAME folder (VPinMAME) and what is in it: roms, nvram, altsound, altcolor
 pub struct PinMame {
-    pub roms_dir: PathBuf,
-    pub nvram_dir: PathBuf,
+    pub dir: PathBuf,
+    pub roms_dir: Option<PathBuf>,
+    pub nvram_dir: Option<PathBuf>,
+    pub altsound_dir: Option<PathBuf>,
+    pub altcolor_dir: Option<PathBuf>,
     /// ROM names (lower case, without .zip)
     pub roms: std::collections::HashSet<String>,
     /// NVRAM names (lower case, without .nv)
     pub nvrams: std::collections::HashSet<String>,
+    /// AltSound folders: lower case -> name
+    pub altsound: HashMap<String, String>,
+    /// AltColor folders: lower case -> (name, is Serum colorization)
+    pub altcolor: HashMap<String, (String, bool)>,
 }
 
 impl PinMame {
-    pub fn rom_file(&self, rom: &str) -> PathBuf {
-        self.roms_dir.join(format!("{rom}.zip"))
+    pub fn rom_file(&self, rom: &str) -> Option<PathBuf> {
+        Some(self.roms_dir.as_ref()?.join(format!("{rom}.zip")))
     }
-    pub fn nvram_file(&self, rom: &str) -> PathBuf {
-        self.nvram_dir.join(format!("{rom}.nv"))
+    pub fn nvram_file(&self, rom: &str) -> Option<PathBuf> {
+        Some(self.nvram_dir.as_ref()?.join(format!("{rom}.nv")))
+    }
+    /// The AltSound folder of a ROM
+    pub fn altsound_of(&self, rom: &str) -> Option<(PathBuf, String)> {
+        let name = self.altsound.get(&rom.to_lowercase())?;
+        Some((self.altsound_dir.as_ref()?.join(name), name.clone()))
+    }
+    /// The AltColor folder of a ROM, and whether it is a Serum colorization
+    pub fn altcolor_of(&self, rom: &str) -> Option<(PathBuf, String, bool)> {
+        let (name, serum) = self.altcolor.get(&rom.to_lowercase())?;
+        Some((self.altcolor_dir.as_ref()?.join(name), name.clone(), *serum))
     }
 }
 
-/// The ROM folder of a VPX 10.8 installation: VPinMAME\roms beside the VPX exe
-pub fn default_rom_dir(exe: &Path) -> Option<PathBuf> {
-    let base = exe.parent()?;
-    ["VPinMAME", "VPinMame", "vpinmame"].iter().map(|n| base.join(n).join("roms")).find(|d| d.is_dir())
+/// The PinMAME folder of a VPX 10.8 installation: VPinMAME beside the VPX exe
+pub fn default_pinmame_dir(exe: &Path) -> Option<PathBuf> {
+    subdir(exe.parent()?, &["VPinMAME"])
 }
 
-/// Reads the ROM folder and the "nvram" folder beside it
-pub fn scan_pinmame(roms_dir: &Path) -> Result<PinMame, String> {
-    if !roms_dir.is_dir() {
-        return Err(format!("{}: Ordner nicht gefunden", roms_dir.display()));
+/// Reads the PinMAME folder: its subfolders roms (or rom), nvram, altsound and altcolor
+pub fn scan_pinmame(dir: &Path) -> Result<PinMame, String> {
+    if !dir.is_dir() {
+        return Err(format!("{}: Ordner nicht gefunden", dir.display()));
     }
-    let nvram_dir = roms_dir.parent().map(|p| p.join("nvram")).unwrap_or_default();
-    let names = |dir: &Path, ext: &str| -> std::collections::HashSet<String> {
-        std::fs::read_dir(dir)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.file_name().to_string_lossy().to_lowercase())
-                    .filter_map(|n| n.strip_suffix(ext).map(str::to_string))
-                    .collect()
-            })
+    let roms_dir = subdir(dir, &["roms", "rom"]);
+    let nvram_dir = subdir(dir, &["nvram"]);
+    let altsound_dir = subdir(dir, &["altsound"]);
+    let altcolor_dir = subdir(dir, &["altcolor"]);
+    if roms_dir.is_none() && altsound_dir.is_none() && altcolor_dir.is_none() {
+        return Err(format!("{}: keine Unterordner roms, altsound oder altcolor", dir.display()));
+    }
+    let names = |d: Option<&PathBuf>, ext: &str| -> std::collections::HashSet<String> {
+        d.and_then(|d| std::fs::read_dir(d).ok())
+            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_lowercase()).filter_map(|n| n.strip_suffix(ext).map(str::to_string)).collect())
             .unwrap_or_default()
     };
-    let roms = names(roms_dir, ".zip");
-    let nvrams = names(&nvram_dir, ".nv");
-    Ok(PinMame { roms_dir: roms_dir.to_path_buf(), nvram_dir, roms, nvrams })
+    let roms = names(roms_dir.as_ref(), ".zip");
+    let nvrams = names(nvram_dir.as_ref(), ".nv");
+    let altsound = folders(altsound_dir.as_deref());
+    // Serum colorizations (.cRZ, .cROM, .cROMc) go to serum/, the others (pin2dmd .pal/.vni/.pac) stay PinMAME's altcolor
+    let altcolor = folders(altcolor_dir.as_deref())
+        .into_iter()
+        .map(|(k, name)| {
+            let d = altcolor_dir.as_ref().map(|a| a.join(&name)).unwrap_or_default();
+            let serum = std::fs::read_dir(&d)
+                .map(|rd| rd.flatten().any(|e| e.path().extension().is_some_and(|x| ["crz", "crom", "cromc"].contains(&x.to_string_lossy().to_lowercase().as_str()))))
+                .unwrap_or(false);
+            (k, (name, serum))
+        })
+        .collect();
+    Ok(PinMame { dir: dir.to_path_buf(), roms_dir, nvram_dir, altsound_dir, altcolor_dir, roms, nvrams, altsound, altcolor })
+}
+
+/// The PuP packs: the subfolders of PUPVideos, lower case -> name
+pub struct PupIndex {
+    pub dir: PathBuf,
+    pub packs: HashMap<String, String>,
+}
+
+pub fn scan_pup(dir: &Path) -> Result<PupIndex, String> {
+    if !dir.is_dir() {
+        return Err(format!("{}: Ordner nicht gefunden", dir.display()));
+    }
+    Ok(PupIndex { dir: dir.to_path_buf(), packs: folders(Some(dir)) })
+}
+
+/// All files below 'dir', with their path relative to it
+pub fn walk(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut out = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(dir.join(&rel)) else { continue };
+        for e in rd.flatten() {
+            let r = rel.join(e.file_name());
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(r),
+                Ok(t) if t.is_file() => out.push((e.path(), r)),
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    out
 }

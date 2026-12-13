@@ -1,6 +1,6 @@
 [package]
 name = "vpx_migrator"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Moves a VPX 10.8 table collection (PinUP Popper) into the VPX 10.9 one-folder-per-table layout"
 
@@ -14,8 +14,9 @@ winresource = "0.1"
 [dependencies]
 eframe = "0.38.0"
 rfd = "0.18.0"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+cfb = "0.17"
 
 [profile.release]
 lto = "fat"

@@ -51,7 +51,9 @@ pub fn spawn(cancel: Arc<AtomicBool>, ctx: egui::Context) -> (Sender<Job>, Recei
 }
 
 fn run(job: Job, cancel: &AtomicBool, send: &dyn Fn(Event)) {
-    let total = job.files.iter().filter_map(|(f, _)| f.metadata().ok()).map(|m| m.len()).sum();
+    // folders (AltSound, AltColor, PuP packs) are copied file by file
+    let files = crate::plan::expand(&job.files);
+    let total = files.iter().filter_map(|(f, _)| f.metadata().ok()).map(|m| m.len()).sum();
     send(Event::Started { table: job.table.clone(), total });
     let created = !job.dest.exists();
     if let Err(e) = std::fs::create_dir_all(&job.dest) {
@@ -59,7 +61,7 @@ fn run(job: Job, cancel: &AtomicBool, send: &dyn Fn(Event)) {
         return;
     }
     let (mut copied, mut skipped, mut done) = (0, 0, 0u64);
-    for (src, rel) in &job.files {
+    for (src, rel) in &files {
         let name = rel.file_name().unwrap_or_default();
         let dst = job.dest.join(rel);
         if dst.exists() && !job.overwrite {
