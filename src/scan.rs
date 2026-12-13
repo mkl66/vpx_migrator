@@ -16,13 +16,6 @@ pub struct SourceTable {
 }
 
 impl SourceTable {
-    /// Every file that is copied
-    pub fn files(&self) -> Vec<PathBuf> {
-        let mut f = vec![self.vpx.clone()];
-        f.extend(self.companions.iter().cloned());
-        f
-    }
-
     /// The extensions of the companions, e.g. "directb2s ini"
     pub fn companion_text(&self) -> String {
         let mut ext: Vec<String> = self.companions.iter().filter_map(|p| p.extension().map(|e| e.to_string_lossy().to_lowercase())).collect();
@@ -108,6 +101,8 @@ pub fn scan_target(dir: &Path) -> Result<Target, String> {
 /// What Popper knows of a table
 #[derive(Clone)]
 pub struct PopperGame {
+    /// GameName: the name of its media files
+    pub name: String,
     pub display: String,
     pub rom: String,
 }
@@ -117,16 +112,16 @@ pub fn read_popper(db: &Path) -> Result<HashMap<String, PopperGame>, String> {
     use rusqlite::{Connection, OpenFlags};
     let err = |e: rusqlite::Error| format!("{}: {e}", db.display());
     let con = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
-    let mut stmt = con.prepare("SELECT GameFileName, GameDisplay, ROM FROM Games").map_err(err)?;
+    let mut stmt = con.prepare("SELECT GameFileName, GameDisplay, ROM, GameName FROM Games").map_err(err)?;
     let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))
+        .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))
         .map_err(err)?;
     let mut games = HashMap::new();
-    for (file, display, rom) in rows.flatten() {
+    for (file, display, rom, name) in rows.flatten() {
         let Some(file) = file else { continue };
         let file = file.trim();
         let stem = if file.to_lowercase().ends_with(".vpx") { &file[..file.len() - 4] } else { file };
-        games.insert(stem.to_lowercase(), PopperGame { display: display.unwrap_or_default().trim().to_string(), rom: rom.unwrap_or_default().trim().to_string() });
+        games.insert(stem.to_lowercase(), PopperGame { name: name.unwrap_or_default().trim().to_string(), display: display.unwrap_or_default().trim().to_string(), rom: rom.unwrap_or_default().trim().to_string() });
     }
     Ok(games)
 }
@@ -136,4 +131,100 @@ pub fn folder_name(stem: &str) -> String {
     let name: String = stem.chars().map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '_' } else { c }).collect();
     let name = name.trim_end_matches(['.', ' ']).trim_start();
     if name.is_empty() { "_".into() } else { name.into() }
+}
+
+/// The media types of Popper that can be migrated: Popper's folder, the VPX 10.9 type of medias/(Type) name.ext,
+/// the label of the switch and whether it is on by default
+pub const MEDIA: [(&str, &str, &str, bool); 8] = [
+    ("Wheel", "Wheel", "Wheel", true),
+    ("PlayField", "Playfield", "Playfield-Video", true),
+    ("BackGlass", "Backglass", "Backglass-Video", true),
+    ("DMD", "DMD", "DMD-Video", false),
+    ("Topper", "Topper", "Topper", false),
+    ("Audio", "Audio", "Audio", false),
+    ("AudioLaunch", "AudioLaunch", "Launch-Audio", false),
+    ("Loading", "Loading", "Loading-Video", false),
+];
+
+/// The media files of a Popper media folder (e.g. PinUpMedia\SS with Wheel, PlayField, ...),
+/// for each entry of MEDIA: file name without extension (lower case) -> files
+pub struct MediaIndex {
+    pub by_type: Vec<HashMap<String, Vec<PathBuf>>>,
+    pub files: usize,
+}
+
+pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
+    if !dir.is_dir() {
+        return Err(format!("{}: Ordner nicht gefunden", dir.display()));
+    }
+    let (mut by_type, mut folders, mut files) = (Vec::new(), 0, 0);
+    for (popper, ..) in MEDIA {
+        let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        if let Ok(rd) = std::fs::read_dir(dir.join(popper)) {
+            folders += 1;
+            for e in rd.flatten() {
+                if !e.file_type().is_ok_and(|t| t.is_file()) {
+                    continue;
+                }
+                let p = e.path();
+                let Some(stem) = p.file_stem() else { continue };
+                files += 1;
+                map.entry(stem.to_string_lossy().to_lowercase()).or_default().push(p);
+            }
+        }
+        for v in map.values_mut() {
+            v.sort();
+        }
+        by_type.push(map);
+    }
+    if folders == 0 {
+        return Err("keine Medien-Ordner (Wheel, PlayField, BackGlass ...) gefunden".into());
+    }
+    Ok(MediaIndex { by_type, files })
+}
+
+/// The ROM folder (VPinMAME\roms) and the NVRAM folder beside it, and what is in them
+pub struct PinMame {
+    pub roms_dir: PathBuf,
+    pub nvram_dir: PathBuf,
+    /// ROM names (lower case, without .zip)
+    pub roms: std::collections::HashSet<String>,
+    /// NVRAM names (lower case, without .nv)
+    pub nvrams: std::collections::HashSet<String>,
+}
+
+impl PinMame {
+    pub fn rom_file(&self, rom: &str) -> PathBuf {
+        self.roms_dir.join(format!("{rom}.zip"))
+    }
+    pub fn nvram_file(&self, rom: &str) -> PathBuf {
+        self.nvram_dir.join(format!("{rom}.nv"))
+    }
+}
+
+/// The ROM folder of a VPX 10.8 installation: VPinMAME\roms beside the VPX exe
+pub fn default_rom_dir(exe: &Path) -> Option<PathBuf> {
+    let base = exe.parent()?;
+    ["VPinMAME", "VPinMame", "vpinmame"].iter().map(|n| base.join(n).join("roms")).find(|d| d.is_dir())
+}
+
+/// Reads the ROM folder and the "nvram" folder beside it
+pub fn scan_pinmame(roms_dir: &Path) -> Result<PinMame, String> {
+    if !roms_dir.is_dir() {
+        return Err(format!("{}: Ordner nicht gefunden", roms_dir.display()));
+    }
+    let nvram_dir = roms_dir.parent().map(|p| p.join("nvram")).unwrap_or_default();
+    let names = |dir: &Path, ext: &str| -> std::collections::HashSet<String> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                    .filter_map(|n| n.strip_suffix(ext).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let roms = names(roms_dir, ".zip");
+    let nvrams = names(&nvram_dir, ".nv");
+    Ok(PinMame { roms_dir: roms_dir.to_path_buf(), nvram_dir, roms, nvrams })
 }

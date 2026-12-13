@@ -10,9 +10,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 pub struct Job {
     /// Name of the table, for the messages
     pub table: String,
-    pub files: Vec<PathBuf>,
-    /// The folder the files go into; created if missing
+    /// The table's folder; created if missing
     pub dest: PathBuf,
+    /// Files to copy: from, to (to: relative to 'dest')
+    pub files: Vec<(PathBuf, PathBuf)>,
     /// Replace files that are already there (else they are skipped)
     pub overwrite: bool,
 }
@@ -50,7 +51,7 @@ pub fn spawn(cancel: Arc<AtomicBool>, ctx: egui::Context) -> (Sender<Job>, Recei
 }
 
 fn run(job: Job, cancel: &AtomicBool, send: &dyn Fn(Event)) {
-    let total = job.files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+    let total = job.files.iter().filter_map(|(f, _)| f.metadata().ok()).map(|m| m.len()).sum();
     send(Event::Started { table: job.table.clone(), total });
     let created = !job.dest.exists();
     if let Err(e) = std::fs::create_dir_all(&job.dest) {
@@ -58,20 +59,26 @@ fn run(job: Job, cancel: &AtomicBool, send: &dyn Fn(Event)) {
         return;
     }
     let (mut copied, mut skipped, mut done) = (0, 0, 0u64);
-    for src in &job.files {
-        let Some(name) = src.file_name() else { continue };
-        let dst = job.dest.join(name);
+    for (src, rel) in &job.files {
+        let name = rel.file_name().unwrap_or_default();
+        let dst = job.dest.join(rel);
         if dst.exists() && !job.overwrite {
             skipped += 1;
             done += src.metadata().map(|m| m.len()).unwrap_or(0);
             continue;
         }
+        if let Some(parent) = dst.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                send(Event::Failed { table: job.table, error: format!("{}: {e}", parent.display()) });
+                return;
+            }
+        }
         match copy_file(src, &dst, cancel, &mut done, &|done| send(Event::Progress { done, file: name.to_string_lossy().into_owned() })) {
             Ok(true) => copied += 1,
             Ok(false) => {
-                // cancelled: an empty folder made for this table goes again
+                // cancelled: the empty folders made for this table go again
                 if created {
-                    let _ = std::fs::remove_dir(&job.dest);
+                    remove_empty(&job.dest);
                 }
                 send(Event::Cancelled { table: job.table });
                 return;
@@ -123,4 +130,16 @@ fn copy_file(src: &Path, dst: &Path, cancel: &AtomicBool, done: &mut u64, progre
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Removes 'dir' and its subfolders if there are no files in them
+fn remove_empty(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                remove_empty(&e.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }

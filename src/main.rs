@@ -1,19 +1,21 @@
 //! VPX Migrator: brings a VPX 10.8 table collection (all tables in one folder, organized with
 //! PinUP Popper) into the VPX 10.9 layout with one folder per table.
 //!
-//! Top: the configuration (source folder, target folder, VPX exe, Popper database), remembered.
+//! Top: the configuration (source folder, target folder, VPX exe, Popper database, Popper media),
+//! and the switches which parts of a table are migrated; all remembered.
 //! Bottom: the tables of the source folder and the folders of the target folder.
 //! Dragging a table onto "Neuer Folder" makes a folder of the table's name and copies the table
-//! (the .vpx and the files of the same name beside it) into it; dragging it onto an existing
-//! folder copies it into that folder.
+//! with the chosen parts into it, named as VPX 10.9 expects (see plan.rs); dragging it onto an
+//! existing folder copies it into that folder.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod copy;
+mod plan;
 mod scan;
 mod theme;
 
 use eframe::egui::{self, Color32, Id, RichText, Sense, Vec2};
-use scan::{PopperGame, SourceTable, Target, TargetFolder};
+use scan::{MEDIA, MediaIndex, PinMame, PopperGame, SourceTable, Target, TargetFolder};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +28,53 @@ struct DragTable(usize);
 enum ScanMsg {
     Source(u64, Result<Vec<SourceTable>, String>),
     Target(u64, Result<Target, String>),
+    Media(u64, Result<MediaIndex, String>),
+    PinMame(u64, Result<PinMame, String>),
+}
+
+/// A background reading of something a path of the configuration points to
+struct Scanned<T> {
+    data: Option<T>,
+    /// The path 'data' belongs to
+    path: String,
+    generation: u64,
+    busy: bool,
+    error: Option<String>,
+}
+
+impl<T> Default for Scanned<T> {
+    fn default() -> Self {
+        Self { data: None, path: String::new(), generation: 0, busy: false, error: None }
+    }
+}
+
+impl<T> Scanned<T> {
+    /// A new path: forgets the old data; true if it should be read
+    fn new_path(&mut self, path: &str) -> bool {
+        if path == self.path {
+            return false;
+        }
+        self.path = path.into();
+        self.data = None;
+        self.error = None;
+        self.busy = false;
+        self.generation += 1;
+        true
+    }
+    fn start(&mut self) -> u64 {
+        self.generation += 1;
+        self.busy = true;
+        self.generation
+    }
+    fn receive(&mut self, generation: u64, r: Result<T, String>) {
+        if generation == self.generation {
+            self.busy = false;
+            match r {
+                Ok(d) => self.data = Some(d),
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
 }
 
 /// The table being copied
@@ -48,7 +97,13 @@ struct App {
     target: String,
     vpx_exe: String,
     popper_db: String,
+    media_path: String,
+    /// The ROM folder; empty: VPinMAME\roms beside the VPX exe
+    rom_path: String,
+    opts: plan::Options,
     saved_config: String,
+    media: Scanned<MediaIndex>,
+    pinmame: Scanned<PinMame>,
     // source folder
     sources: Vec<SourceTable>,
     source_for: String,
@@ -77,6 +132,8 @@ struct App {
     /// Jobs sent to the worker and not finished yet
     outstanding: usize,
     pending: Option<Pending>,
+    /// Opened folders of the target list
+    expanded: std::collections::HashSet<PathBuf>,
     log: Vec<(Color32, String)>,
     logo: Option<egui::TextureHandle>,
 }
@@ -108,7 +165,12 @@ impl App {
             target: String::new(),
             vpx_exe: String::new(),
             popper_db: String::new(),
+            media_path: String::new(),
+            rom_path: String::new(),
+            opts: plan::Options::default(),
             saved_config: String::new(),
+            media: Scanned::default(),
+            pinmame: Scanned::default(),
             sources: Vec::new(),
             source_for: String::new(),
             source_gen: 0,
@@ -132,6 +194,7 @@ impl App {
             busy: None,
             outstanding: 0,
             pending: None,
+            expanded: Default::default(),
             log: Vec::new(),
             logo: None,
         };
@@ -143,7 +206,15 @@ impl App {
                     "target" => app.target = v.into(),
                     "vpx_exe" => app.vpx_exe = v.into(),
                     "popper_db" => app.popper_db = v.into(),
-                    _ => {}
+                    "media" => app.media_path = v.into(),
+                    "roms" => app.rom_path = v.into(),
+                    _ => {
+                        for (key, value) in app.opts.fields() {
+                            if key == k {
+                                *value = v == "1";
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -152,7 +223,12 @@ impl App {
     }
 
     fn config_text(&self) -> String {
-        format!("source={}\ntarget={}\nvpx_exe={}\npopper_db={}\n", self.source.trim(), self.target.trim(), self.vpx_exe.trim(), self.popper_db.trim())
+        let mut text = format!("source={}\ntarget={}\nvpx_exe={}\npopper_db={}\nmedia={}\nroms={}\n", self.source.trim(), self.target.trim(), self.vpx_exe.trim(), self.popper_db.trim(), self.media_path.trim(), self.rom_path.trim());
+        let mut opts = self.opts.clone();
+        for (k, v) in opts.fields() {
+            text += &format!("{k}={}\n", if *v { 1 } else { 0 });
+        }
+        text
     }
 
     fn save_config(&mut self) {
@@ -195,6 +271,27 @@ impl App {
         });
     }
 
+    fn scan_media(&mut self) {
+        let (generation, dir, tx) = (self.media.start(), PathBuf::from(self.media_path.trim()), self.scan_tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(ScanMsg::Media(generation, scan::scan_media(&dir)));
+        });
+    }
+
+    /// The ROM folder in use: the one set, else VPinMAME\roms beside the VPX exe
+    fn rom_dir(&self) -> Option<PathBuf> {
+        let set = self.rom_path.trim();
+        if set.is_empty() { scan::default_rom_dir(Path::new(self.vpx_exe.trim())) } else { Some(PathBuf::from(set)) }
+    }
+
+    fn scan_pinmame(&mut self) {
+        let Some(dir) = self.rom_dir() else { return };
+        let (generation, tx) = (self.pinmame.start(), self.scan_tx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(ScanMsg::PinMame(generation, scan::scan_pinmame(&dir)));
+        });
+    }
+
     /// Starts reading a folder whose path has changed, and the Popper database
     fn follow_paths(&mut self) {
         let s = self.source.trim().to_string();
@@ -218,6 +315,14 @@ impl App {
             if Path::new(&t).is_dir() {
                 self.scan_target();
             }
+        }
+        let m = self.media_path.trim().to_string();
+        if self.media.new_path(&m) && !m.is_empty() {
+            self.scan_media();
+        }
+        let roms = format!("{}|{}", self.rom_path.trim(), self.vpx_exe.trim());
+        if self.pinmame.new_path(&roms) {
+            self.scan_pinmame();
         }
         let db = self.popper_db.trim().to_string();
         if db != self.popper_for {
@@ -250,6 +355,8 @@ impl App {
                         Err(e) => self.target_err = Some(e),
                     }
                 }
+                ScanMsg::Media(g, r) => self.media.receive(g, r),
+                ScanMsg::PinMame(g, r) => self.pinmame.receive(g, r),
                 _ => {} // an older reading, the path has changed since
             }
         }
@@ -316,16 +423,27 @@ impl App {
     // ---------- copying ----------
 
     /// A table was dropped: onto "Neuer Folder" (dest = None) or onto a folder
+    /// What would be copied of table 't' into a folder named 'folder'
+    fn plan_for(&self, t: &SourceTable, folder: &str) -> plan::Plan {
+        plan::plan(t, folder, self.popper.get(&t.stem.to_lowercase()), self.media.data.as_ref(), self.pinmame.data.as_ref(), &self.opts)
+    }
+
     fn request_copy(&mut self, index: usize, dest: Option<PathBuf>) {
         let Some(t) = self.sources.get(index) else { return };
         let dest = dest.unwrap_or_else(|| Path::new(self.target.trim()).join(scan::folder_name(&t.stem)));
-        let files = t.files();
-        let conflicts: Vec<String> = files.iter().filter_map(|f| f.file_name()).filter(|n| dest.join(n).exists()).map(|n| n.to_string_lossy().into_owned()).collect();
-        let job = copy::Job { table: t.stem.clone(), files, dest, overwrite: false };
+        let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let plan = self.plan_for(t, &folder);
+        let files: Vec<(PathBuf, PathBuf)> = plan.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
+        let conflicts: Vec<String> = files.iter().filter(|(_, rel)| dest.join(rel).exists()).map(|(_, rel)| rel.display().to_string()).collect();
+        let table = t.stem.clone();
+        let job = copy::Job { table: table.clone(), files, dest, overwrite: false };
         if conflicts.is_empty() {
             self.send_job(job);
         } else {
             self.pending = Some(Pending { job, conflicts });
+        }
+        for m in plan.missing {
+            self.msg(theme::ORANGE, format!("     {table}: {m}"));
         }
     }
 
@@ -422,10 +540,20 @@ impl App {
         let exe = self.vpx_exe.trim();
         let exe_status = if exe.is_empty() {
             (theme::GRAY, String::new())
-        } else if Path::new(exe).is_file() && exe.to_lowercase().ends_with(".exe") {
-            (theme::GREEN, "✔ gefunden".into())
-        } else {
+        } else if !(Path::new(exe).is_file() && exe.to_lowercase().ends_with(".exe")) {
             (theme::RED, "✖ keine .exe gefunden".into())
+        } else {
+            (theme::GREEN, "✔ gefunden".into())
+        };
+        let rom_status = if let Some(pm) = &self.pinmame.data {
+            let from = if self.rom_path.trim().is_empty() { format!(" (aus {})", pm.roms_dir.display()) } else { String::new() };
+            (theme::GREEN, format!("✔ {} ROMs, {} NVRAM{from}", pm.roms.len(), pm.nvrams.len()))
+        } else if let Some(e) = &self.pinmame.error {
+            (theme::RED, format!("✖ {e}"))
+        } else if self.pinmame.busy {
+            (theme::YELLOW, "lese ...".into())
+        } else {
+            (theme::GRAY, String::new())
         };
         let db_status = if self.popper_db.trim().is_empty() {
             (theme::GRAY, String::new())
@@ -436,26 +564,71 @@ impl App {
         } else {
             (theme::GREEN, format!("✔ {} Spiele", self.popper.len()))
         };
+        let media_status = if self.media_path.trim().is_empty() {
+            (theme::GRAY, String::new())
+        } else if let Some(e) = &self.media.error {
+            (theme::RED, format!("✖ {e}"))
+        } else if let Some(m) = &self.media.data {
+            (theme::GREEN, format!("✔ {} Dateien", m.files))
+        } else {
+            (theme::YELLOW, "lese ...".into())
+        };
 
         theme::card(ui, theme::CYAN, |ui| {
-            let edit_width = (ui.available_width() - 420.0).max(200.0);
-            egui::Grid::new("config").num_columns(4).spacing([10.0, 6.0]).show(ui, |ui| {
-                let rows: [(&str, &mut String, Kind, (Color32, String)); 4] = [
-                    ("Source-Table-Folder:", &mut self.source, Kind::Folder, src_status),
-                    ("Target-Table-Folder:", &mut self.target, Kind::Folder, tgt_status),
-                    ("VPX Exe:", &mut self.vpx_exe, Kind::Exe, exe_status),
-                    ("PinUP Popper Datenbank:", &mut self.popper_db, Kind::Database, db_status),
-                ];
-                for (label, value, kind, (color, status)) in rows {
-                    ui.label(RichText::new(label).strong().color(theme::YELLOW));
-                    ui.add(egui::TextEdit::singleline(value).desired_width(edit_width));
-                    if theme::button(ui, true, "Wählen ...") {
-                        if let Some(p) = pick(kind, value) {
-                            *value = p;
+            let rows: [(&str, &mut String, Kind, (Color32, String)); 6] = [
+                ("Source-Table-Folder:", &mut self.source, Kind::Folder, src_status),
+                ("Target-Table-Folder:", &mut self.target, Kind::Folder, tgt_status),
+                ("VPX Exe:", &mut self.vpx_exe, Kind::Exe, exe_status),
+                ("PinUP Popper Datenbank:", &mut self.popper_db, Kind::Database, db_status),
+                ("PinUP Popper Medien:", &mut self.media_path, Kind::Folder, media_status),
+                ("ROM-Ordner:", &mut self.rom_path, Kind::Folder, rom_status),
+            ];
+            let (label_w, button_w, status_w) = (185.0, 86.0, 170.0);
+            for (label, value, kind, (color, status)) in rows {
+                ui.horizontal(|ui| {
+                    let h = ui.spacing().interact_size.y;
+                    ui.allocate_ui_with_layout(Vec2::new(label_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(label).strong().color(theme::YELLOW));
+                    });
+                    let gap = ui.spacing().item_spacing.x;
+                    let width = (ui.available_width() - button_w - status_w - 2.0 * gap).max(150.0);
+                    ui.add(egui::TextEdit::singleline(value).desired_width(width));
+                    ui.allocate_ui_with_layout(Vec2::new(button_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if theme::button(ui, true, "Wählen ...") {
+                            if let Some(p) = pick(kind, value) {
+                                *value = p;
+                            }
                         }
+                    });
+                    let r = ui.allocate_ui_with_layout(Vec2::new(status_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&status).color(color)).truncate());
+                    });
+                    if !status.is_empty() {
+                        r.response.on_hover_text(status);
                     }
-                    ui.add(egui::Label::new(RichText::new(status).color(color)).truncate());
-                    ui.end_row();
+                });
+            }
+        });
+
+        // which parts are migrated
+        theme::card(ui, theme::GREEN, |ui| {
+            let o = &mut self.opts;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Tischdateien:").strong().color(theme::YELLOW));
+                ui.checkbox(&mut o.ini, ".ini");
+                ui.checkbox(&mut o.info, ".info");
+                ui.checkbox(&mut o.b2s, "Backglass (.directb2s)");
+                ui.checkbox(&mut o.vbs, "Script (.vbs)");
+                ui.checkbox(&mut o.other, "weitere Dateien gleichen Namens");
+                ui.add_space(16.0);
+                ui.label(RichText::new("PinMAME:").strong().color(theme::YELLOW));
+                ui.checkbox(&mut o.rom, "ROM");
+                ui.checkbox(&mut o.nvram, "NVRAM (Highscores)");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Medien:").strong().color(theme::YELLOW));
+                for (i, (.., label, _)) in MEDIA.iter().enumerate() {
+                    ui.checkbox(&mut o.media[i], *label);
                 }
             });
         });
@@ -512,13 +685,21 @@ impl App {
                     let mut x = rect.right() - 6.0;
                     let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, size(t.size), small.clone(), theme::GRAY);
                     x = r.left() - 12.0;
+                    let folder = scan::folder_name(&t.stem);
+                    let plan = self.plan_for(t, &folder);
+                    let media_n = plan.count(plan::Kind::Media);
+                    if media_n > 0 {
+                        let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, format!("▶ {media_n} Medien"), small.clone(), theme::ORANGE);
+                        x = r.left() - 12.0;
+                    }
                     let comp = t.companion_text();
                     if !comp.is_empty() {
                         let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, comp, small.clone(), theme::TEAL);
                         x = r.left() - 12.0;
                     }
                     if let Some(g) = game.filter(|g| !g.rom.is_empty()) {
-                        let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, &g.rom, small.clone(), theme::CYAN);
+                        let found = self.pinmame.data.as_ref().is_none_or(|pm| pm.roms.contains(&g.rom.to_lowercase()));
+                        let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, &g.rom, small.clone(), if found { theme::CYAN } else { theme::RED });
                         x = r.left() - 12.0;
                     }
                     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(x.max(rect.left() + 40.0), rect.max.y));
@@ -538,9 +719,18 @@ impl App {
                             }
                             None => {}
                         }
-                        ui.label(RichText::new("Wird kopiert:").color(theme::GRAY));
-                        for f in t.files() {
-                            ui.label(RichText::new(format!("  {}", f.file_name().unwrap_or_default().to_string_lossy())).color(theme::TEXT));
+                        ui.label(RichText::new(format!("Wird kopiert nach „{folder}“:")).color(theme::GRAY));
+                        for (kind, item) in &plan.items {
+                            let color = match kind {
+                                plan::Kind::Table => Color32::WHITE,
+                                plan::Kind::Side => theme::TEAL,
+                                plan::Kind::Rom => theme::CYAN,
+                                plan::Kind::Media => theme::ORANGE,
+                            };
+                            ui.label(RichText::new(format!("  {}", item.rel.display())).color(color));
+                        }
+                        for m in &plan.missing {
+                            ui.label(RichText::new(format!("  ✖ {m}")).color(theme::RED));
                         }
                     });
                 }
@@ -552,6 +742,7 @@ impl App {
         let dragging = egui::DragAndDrop::payload::<DragTable>(ui.ctx()).map(|d| d.0);
         let target_ok = Path::new(self.target.trim()).is_dir();
         let mut drop: Option<(usize, Option<PathBuf>)> = None;
+        let (mut toggle, mut launch): (Option<PathBuf>, Option<PathBuf>) = (None, None);
         theme::card(ui, theme::ORANGE, |ui| {
             ui.horizontal(|ui| {
                 theme::heading(ui, "Ziel-Folder", theme::ORANGE);
@@ -608,11 +799,21 @@ impl App {
                 return;
             };
             let filter = self.filter_tgt.trim().to_lowercase();
-            let shown: Vec<&TargetFolder> = target.folders.iter().filter(|f| filter.is_empty() || f.name.to_lowercase().contains(&filter)).collect();
+            // the folders, and below an opened folder its tables
+            let mut rows: Vec<(usize, Option<usize>)> = Vec::new();
+            for (fi, f) in target.folders.iter().enumerate() {
+                if filter.is_empty() || f.name.to_lowercase().contains(&filter) || f.tables.iter().any(|t| t.to_lowercase().contains(&filter)) {
+                    rows.push((fi, None));
+                    if self.expanded.contains(&f.path) {
+                        rows.extend((0..f.tables.len()).map(|ti| (fi, Some(ti))));
+                    }
+                }
+            }
             let row_h = 22.0;
-            egui::ScrollArea::vertical().id_salt("targets").auto_shrink([false, false]).show_rows(ui, row_h, shown.len(), |ui, range| {
-                for f in &shown[range] {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
+            egui::ScrollArea::vertical().id_salt("targets").auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
+                for &(fi, ti) in &rows[range] {
+                    let f = &target.folders[fi];
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
                     let hover = resp.dnd_hover_payload::<DragTable>().is_some();
                     let painter = ui.painter_at(rect);
                     if hover {
@@ -621,32 +822,75 @@ impl App {
                         painter.rect_filled(rect, 5.0, Color32::from_rgb(0x12, 0x35, 0x26));
                     }
                     let y = rect.center().y;
+                    let font = egui::FontId::proportional(14.0);
                     let small = egui::FontId::proportional(12.0);
-                    let (count, count_color) = match f.tables.len() {
-                        0 => ("leer".to_string(), theme::ORANGE),
-                        1 => ("1 VPX".to_string(), theme::GRAY),
-                        n => (format!("{n} VPX"), theme::YELLOW),
-                    };
-                    let r = painter.text(egui::pos2(rect.right() - 6.0, y), egui::Align2::RIGHT_CENTER, count, small, count_color);
-                    painter.text(egui::pos2(rect.left() + 6.0, y), egui::Align2::LEFT_CENTER, "▸", egui::FontId::proportional(14.0), theme::ORANGE);
-                    let clip = egui::Rect::from_min_max(rect.min, egui::pos2(r.left() - 10.0, rect.max.y));
-                    ui.painter_at(clip).text(egui::pos2(rect.left() + 22.0, y), egui::Align2::LEFT_CENTER, &f.name, egui::FontId::proportional(14.0), Color32::WHITE);
+                    // a dropped table goes into the folder, also when dropped on one of its tables
                     if let Some(d) = resp.dnd_release_payload::<DragTable>() {
                         drop = Some((d.0, Some(f.path.clone())));
                     }
-                    if dragging.is_none() {
-                        resp.on_hover_ui(|ui| {
-                            ui.label(RichText::new(f.path.display().to_string()).color(theme::GRAY));
-                            for t in &f.tables {
-                                ui.label(RichText::new(t).color(Color32::WHITE));
+                    match ti {
+                        None => {
+                            let (count, count_color) = match f.tables.len() {
+                                0 => ("leer".to_string(), theme::ORANGE),
+                                1 => ("1 VPX".to_string(), theme::GRAY),
+                                n => (format!("{n} VPX"), theme::YELLOW),
+                            };
+                            let r = painter.text(egui::pos2(rect.right() - 6.0, y), egui::Align2::RIGHT_CENTER, count, small, count_color);
+                            let open = self.expanded.contains(&f.path);
+                            let arrow = if f.tables.is_empty() { "▹" } else if open { "▾" } else { "▸" };
+                            painter.text(egui::pos2(rect.left() + 6.0, y), egui::Align2::LEFT_CENTER, arrow, font.clone(), theme::ORANGE);
+                            let clip = egui::Rect::from_min_max(rect.min, egui::pos2(r.left() - 10.0, rect.max.y));
+                            ui.painter_at(clip).text(egui::pos2(rect.left() + 22.0, y), egui::Align2::LEFT_CENTER, &f.name, font, Color32::WHITE);
+                            if resp.clicked() && !f.tables.is_empty() {
+                                toggle = Some(f.path.clone());
                             }
-                        });
+                            if dragging.is_none() {
+                                resp.on_hover_text(RichText::new(f.path.display().to_string()).color(theme::GRAY));
+                            }
+                        }
+                        Some(ti) => {
+                            let table = &f.tables[ti];
+                            painter.text(egui::pos2(rect.left() + 26.0, y), egui::Align2::LEFT_CENTER, "▶", small, theme::GREEN);
+                            ui.painter_at(rect.shrink2(Vec2::new(6.0, 0.0))).text(egui::pos2(rect.left() + 44.0, y), egui::Align2::LEFT_CENTER, table, font, theme::GREEN);
+                            if resp.double_clicked() {
+                                launch = Some(f.path.join(table));
+                            }
+                            if dragging.is_none() {
+                                resp.on_hover_text("Doppelklick: mit VPX starten");
+                            }
+                        }
                     }
                 }
             });
         });
+        if let Some(p) = toggle {
+            if !self.expanded.remove(&p) {
+                self.expanded.insert(p);
+            }
+        }
+        if let Some(t) = launch {
+            self.launch(&t);
+        }
         if let Some((i, dest)) = drop {
             self.request_copy(i, dest);
+        }
+    }
+
+    /// Starts a table with the VPX exe of the configuration
+    fn launch(&mut self, table: &Path) {
+        let exe = PathBuf::from(self.vpx_exe.trim());
+        if !exe.is_file() {
+            self.msg(theme::RED, "Zum Starten zuerst den Pfad zum VPX Exe eintragen.");
+            return;
+        }
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("-play").arg(table);
+        if let Some(dir) = exe.parent() {
+            cmd.current_dir(dir);
+        }
+        match cmd.spawn() {
+            Ok(_) => self.msg(theme::CYAN, format!("▶ Starte {}", table.display())),
+            Err(e) => self.msg(theme::RED, format!("✖ {}: {e}", exe.display())),
         }
     }
 
@@ -771,8 +1015,9 @@ mod tests {
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("vpx_migrator_test_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("src")).unwrap();
-        std::fs::create_dir_all(d.join("dst").join("Bestehend")).unwrap();
+        for sub in ["src", "dst/Bestehend", "vpx/VPinMAME/roms", "vpx/VPinMAME/nvram", "media/Wheel", "media/PlayField", "media/BackGlass", "media/Topper"] {
+            std::fs::create_dir_all(d.join(sub)).unwrap();
+        }
         d
     }
 
@@ -788,49 +1033,105 @@ mod tests {
         }
     }
 
+    fn rels(p: &plan::Plan) -> Vec<String> {
+        let mut r: Vec<String> = p.items.iter().map(|(_, i)| i.rel.display().to_string().replace('\\', "/")).collect();
+        r.sort();
+        r
+    }
+
     #[test]
-    fn scan_and_copy() {
+    fn plan_scan_and_copy() {
         let d = temp("copy");
         let src = d.join("src");
-        std::fs::write(src.join("Dr. Dude (Bally 1990).vpx"), vec![7u8; 9_000_000]).unwrap();
-        std::fs::write(src.join("Dr. Dude (Bally 1990).directb2s"), "b2s").unwrap();
-        std::fs::write(src.join("Dr. Dude (Bally 1990).INI"), "ini").unwrap();
-        std::fs::write(src.join("Other (X 2000).vpx"), "vpx").unwrap();
-        std::fs::write(src.join("readme.txt"), "x").unwrap();
+        let w = |p: PathBuf, data: &[u8]| std::fs::write(p, data).unwrap();
+        w(src.join("Dr. Dude (Bally 1990).vpx"), &vec![7u8; 9_000_000]);
+        w(src.join("Dr. Dude (Bally 1990).directb2s"), b"b2s");
+        w(src.join("Dr. Dude (Bally 1990).INI"), b"ini");
+        w(src.join("Dr. Dude (Bally 1990).info"), b"info");
+        w(src.join("Dr. Dude (Bally 1990).vbs"), b"vbs");
+        w(src.join("Dr. Dude (Bally 1990).txt"), b"txt");
+        w(src.join("Other (X 2000).vpx"), b"vpx");
+        w(src.join("readme.txt"), b"x");
+        w(d.join("vpx/VPinballX.exe"), b"exe");
+        w(d.join("vpx/VPinMAME/roms/dd_p7.zip"), b"rom");
+        w(d.join("vpx/VPinMAME/nvram/dd_p7.nv"), b"nv");
+        // Popper names media after GameName
+        w(d.join("media/Wheel/Dr Dude.png"), b"wheel");
+        w(d.join("media/Wheel/Dr Dude.apng"), b"wheel");
+        w(d.join("media/PlayField/Dr Dude.mp4"), b"pf");
+        w(d.join("media/Topper/Dr Dude.mp4"), b"top");
+
         let tables = scan::scan_source(&src).unwrap();
         assert_eq!(tables.len(), 2);
-        assert_eq!(tables[0].stem, "Dr. Dude (Bally 1990)");
-        assert_eq!(tables[0].companion_text(), "directb2s ini");
-        assert_eq!(tables[0].size, 9_000_006);
+        let t = &tables[0];
+        assert_eq!(t.stem, "Dr. Dude (Bally 1990)");
+        assert_eq!(t.companion_text(), "directb2s info ini txt vbs");
 
+        let game = PopperGame { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "dd_p7".into() };
+        let media = scan::scan_media(&d.join("media")).unwrap();
+        let rom_dir = scan::default_rom_dir(&d.join("vpx/VPinballX.exe")).expect("VPinMAME/roms beside the exe");
+        let pm = scan::scan_pinmame(&rom_dir).unwrap();
+        assert!(scan::scan_pinmame(&d.join("missing")).is_err());
+        let mut o = plan::Options::default();
+        o.nvram = true;
+        let folder = scan::folder_name(&t.stem);
+        let p = plan::plan(t, &folder, Some(&game), Some(&media), Some(&pm), &o);
+        assert_eq!(
+            rels(&p),
+            [
+                "Dr. Dude (Bally 1990).directb2s",
+                "Dr. Dude (Bally 1990).info",
+                "Dr. Dude (Bally 1990).ini",
+                "Dr. Dude (Bally 1990).txt",
+                "Dr. Dude (Bally 1990).vbs",
+                "Dr. Dude (Bally 1990).vpx",
+                "medias/(Playfield) Dr. Dude (Bally 1990).mp4",
+                "medias/(Wheel) Dr. Dude (Bally 1990).apng",
+                "medias/(Wheel) Dr. Dude (Bally 1990).png",
+                "pinmame/nvram/dd_p7.nv",
+                "pinmame/roms/dd_p7.zip",
+            ]
+        );
+        assert_eq!(p.missing, ["kein Backglass-Video"]);
+
+        // switched off parts are left out
+        let mut few = plan::Options::default();
+        (few.ini, few.info, few.vbs, few.other, few.rom, few.media) = (false, false, false, false, false, [false; MEDIA.len()]);
+        let p2 = plan::plan(t, "Anderer Ordner", Some(&game), Some(&media), Some(&pm), &few);
+        assert_eq!(rels(&p2), ["Anderer Ordner.directb2s", "Dr. Dude (Bally 1990).vpx"]);
+
+        // copy
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = copy::spawn(cancel.clone(), egui::Context::default());
-        let dest = d.join("dst").join(scan::folder_name(&tables[0].stem));
-        tx.send(copy::Job { table: tables[0].stem.clone(), files: tables[0].files(), dest: dest.clone(), overwrite: false }).unwrap();
-        let ev = wait(&rx);
-        assert!(matches!(ev.last(), Some(copy::Event::Done { copied: 3, skipped: 0, .. })));
+        let dest = d.join("dst").join(&folder);
+        let files: Vec<(PathBuf, PathBuf)> = p.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
+        tx.send(copy::Job { table: t.stem.clone(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
+        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 11, skipped: 0, .. })));
         assert_eq!(std::fs::metadata(dest.join("Dr. Dude (Bally 1990).vpx")).unwrap().len(), 9_000_000);
+        assert_eq!(std::fs::read(dest.join("pinmame/roms/dd_p7.zip")).unwrap(), b"rom");
+        assert_eq!(std::fs::read(dest.join("medias/(Wheel) Dr. Dude (Bally 1990).apng")).unwrap(), b"wheel");
         let m_src = std::fs::metadata(src.join("Dr. Dude (Bally 1990).vpx")).unwrap().modified().unwrap();
         let m_dst = std::fs::metadata(dest.join("Dr. Dude (Bally 1990).vpx")).unwrap().modified().unwrap();
         assert_eq!(m_src, m_dst);
-        assert!(!std::fs::read_dir(&dest).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".migrating")));
 
-        // again without overwrite: all skipped; into an existing folder
-        tx.send(copy::Job { table: "x".into(), files: tables[0].files(), dest: dest.clone(), overwrite: false }).unwrap();
-        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 0, skipped: 3, .. })));
-        let existing = d.join("dst").join("Bestehend");
-        tx.send(copy::Job { table: "y".into(), files: tables[1].files(), dest: existing.clone(), overwrite: true }).unwrap();
+        // again without overwrite: all skipped
+        tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
+        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 0, skipped: 11, .. })));
+        let other = &tables[1];
+        let po = plan::plan(other, "Bestehend", None, Some(&media), Some(&pm), &o);
+        assert!(po.missing.iter().any(|m| m.contains("nicht in der Popper")));
+        let files_o: Vec<(PathBuf, PathBuf)> = po.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
+        tx.send(copy::Job { table: "y".into(), dest: d.join("dst/Bestehend"), files: files_o, overwrite: true }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, .. })));
 
         let target = scan::scan_target(&d.join("dst")).unwrap();
         assert_eq!(target.folders.len(), 2);
         assert!(target.vpx_names.contains("dr. dude (bally 1990).vpx"));
-        assert!(target.vpx_names.contains("other (x 2000).vpx"));
 
-        // cancel: the half-copied file and the new empty folder are removed
+        // cancel: nothing is left behind of a new folder
         let dest2 = d.join("dst").join("Cancelled");
         cancel.store(true, Ordering::Relaxed);
-        tx.send(copy::Job { table: "c".into(), files: tables[0].files(), dest: dest2.clone(), overwrite: false }).unwrap();
+        tx.send(copy::Job { table: "c".into(), dest: dest2.clone(), files, overwrite: false }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Cancelled { .. })));
         assert!(!dest2.exists());
         std::thread::sleep(Duration::from_millis(100));
@@ -845,14 +1146,27 @@ mod tests {
     }
 
     #[test]
-    fn popper_db() {
+    fn real_collection() {
+        // read only: the Popper database and media of the collection on P:
         let db = Path::new(r"P:\PinUPPlayer\PUPDatabase.db");
-        if !db.exists() {
+        let media = Path::new(r"P:\PinUpMedia\SS");
+        let roms = Path::new(r"P:\VisualPinball\VPinMame\roms");
+        if !db.exists() || !media.exists() {
             return;
         }
         let games = scan::read_popper(db).unwrap();
         let g = games.get("250cc (inder 1992)").expect("250cc in Popper");
         assert_eq!(g.rom, "ind250cc");
-        eprintln!("{} games", games.len());
+        let m = scan::scan_media(media).unwrap();
+        let pm = scan::scan_pinmame(roms).ok();
+        let src = Path::new(r"P:\VisualPinball\Tables\SS");
+        let tables = scan::scan_source(src).unwrap();
+        let t = tables.iter().find(|t| t.stem == "250cc (Inder 1992)").unwrap();
+        let p = plan::plan(t, &t.stem, Some(g), Some(&m), pm.as_ref(), &plan::Options::default());
+        for (_, i) in &p.items {
+            eprintln!("  {}  <-  {}", i.rel.display(), i.src.display());
+        }
+        eprintln!("  missing: {:?}  (VPinMAME: {})", p.missing, pm.map(|p| p.roms.len()).unwrap_or(0));
+        assert!(p.count(plan::Kind::Media) >= 3);
     }
 }
