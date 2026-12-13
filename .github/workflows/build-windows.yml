@@ -1,0 +1,45 @@
+# Builds the VPX Migrator for Windows and offers the .exe for download
+# (Actions -> the run -> Artifacts). Runs on every push to master, on pull requests,
+# and by hand (Actions -> "Windows-Build" -> "Run workflow").
+name: Windows-Build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust installieren
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo-Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Version lesen
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Bauen
+        run: cargo build --release
+
+      - name: Exe bereitstellen
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpx_migrator-${{ steps.version.outputs.version }}-windows-x64
+          path: target/release/vpx_migrator.exe
+          if-no-files-found: error
