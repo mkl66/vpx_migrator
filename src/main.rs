@@ -37,16 +37,6 @@ struct Rubber {
     base: BTreeSet<usize>,
 }
 
-/// The dialog for migrating several tables into one new folder
-struct NewFolder {
-    tables: Vec<usize>,
-    /// The main table: position in 'tables'
-    main: usize,
-    name: String,
-    /// The name was typed (else it follows the main table)
-    typed: bool,
-}
-
 enum ScanMsg {
     Source(u64, Result<Vec<SourceTable>, String>),
     Target(u64, Result<Target, String>),
@@ -183,7 +173,6 @@ struct App {
     rubber: Option<Rubber>,
     /// The selected target folder
     sel_folder: Option<PathBuf>,
-    new_folder: Option<NewFolder>,
     /// Opened folders of the target list
     expanded: std::collections::HashSet<PathBuf>,
     /// Migrated tables with something new in the source: table name (lower case) -> what
@@ -267,7 +256,6 @@ impl App {
             anchor: None,
             rubber: None,
             sel_folder: None,
-            new_folder: None,
             expanded: Default::default(),
             updates: HashMap::new(),
             updates_dirty: true,
@@ -654,34 +642,29 @@ impl App {
         }
     }
 
-    /// Migrates several tables into one folder, 'first' as the first (the main table of a new folder)
-    fn request_batch(&mut self, mut tables: Vec<usize>, first: Option<usize>, dest: PathBuf) {
-        if let Some(f) = first {
-            tables.retain(|&i| i != f);
-            tables.insert(0, f);
-        }
-        if tables.len() > 1 {
+    /// A new batch of tables: the answers to conflicts start fresh
+    fn new_batch(&mut self, n: usize) {
+        if n > 1 {
             self.pending_all = None;
             self.pending_same = false;
         }
+    }
+
+    /// Migrates several tables into one folder; the first of a new folder becomes its main table
+    fn request_batch(&mut self, tables: Vec<usize>, dest: PathBuf) {
+        self.new_batch(tables.len());
         for i in tables {
             self.request_copy(i, dest.clone());
         }
     }
 
-    /// Tables dropped onto "Neuer Folder": one gets its own folder, several get the dialog for their common folder
+    /// Tables for "Neuer Folder": each gets a folder of its own
     fn drop_on_new(&mut self, tables: Vec<usize>) {
-        match tables.as_slice() {
-            [] => {}
-            [i] => {
-                if let Some(t) = self.sources.get(*i) {
-                    let dest = self.own_folder(t);
-                    self.request_copy(*i, dest);
-                }
-            }
-            _ => {
-                let name = self.sources.get(tables[0]).map(|t| scan::folder_name(&t.stem)).unwrap_or_default();
-                self.new_folder = Some(NewFolder { tables, main: 0, name, typed: false });
+        self.new_batch(tables.len());
+        for i in tables {
+            if let Some(t) = self.sources.get(i) {
+                let dest = self.own_folder(t);
+                self.request_copy(i, dest);
             }
         }
     }
@@ -763,57 +746,6 @@ impl App {
             }
             if self.pending.is_empty() {
                 self.pending_same = false;
-            }
-        }
-    }
-
-    /// The dialog for several tables into one new folder: its name and its main table
-    fn new_folder_dialog(&mut self, ctx: &egui::Context) {
-        let Some(nf) = &mut self.new_folder else { return };
-        let root = PathBuf::from(self.target.trim());
-        let mut choice = None;
-        egui::Modal::new(Id::unique("new_folder")).show(ctx, |ui| {
-            ui.set_max_width(620.0);
-            theme::heading(ui, &format!("Neuer Folder für {} Tische", nf.tables.len()), theme::PINK);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Name:").color(theme::YELLOW));
-                if ui.add(egui::TextEdit::singleline(&mut nf.name).desired_width(460.0)).changed() {
-                    nf.typed = true;
-                }
-            });
-            let name = scan::folder_name(nf.name.trim());
-            let exists = !name.is_empty() && root.join(&name).exists();
-            if exists {
-                ui.label(RichText::new(format!("„{name}“ gibt es schon – die Tische werden hineinkopiert, der bisherige Haupttisch bleibt.")).color(theme::ORANGE));
-            }
-            ui.add_space(4.0);
-            ui.label(RichText::new("Haupttisch – von ihm kommen .info, Medien und das Backglass mit dem Folder-Namen:").color(theme::GRAY));
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                for (pos, &i) in nf.tables.iter().enumerate() {
-                    let Some(t) = self.sources.get(i) else { continue };
-                    if ui.radio(nf.main == pos, RichText::new(&t.stem).color(Color32::WHITE)).clicked() {
-                        nf.main = pos;
-                        if !nf.typed {
-                            nf.name = scan::folder_name(&t.stem);
-                        }
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if theme::button(ui, !name.is_empty(), "Migrieren") {
-                    choice = Some(Some(root.join(&name)));
-                }
-                if theme::button(ui, true, "Abbrechen") {
-                    choice = Some(None);
-                }
-            });
-        });
-        if let Some(c) = choice {
-            let nf = self.new_folder.take().expect("dialog");
-            if let Some(dest) = c {
-                let first = nf.tables.get(nf.main).copied();
-                self.request_batch(nf.tables, first, dest);
             }
         }
     }
@@ -1271,7 +1203,7 @@ impl App {
             }
         }
         // keys: Strg+A selects all shown tables, Esc none
-        if ui.memory(|m| m.focused().is_none()) && self.new_folder.is_none() && self.pending.is_empty() {
+        if ui.memory(|m| m.focused().is_none()) && self.pending.is_empty() {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::A)) {
                 self.selected = shown.iter().copied().collect();
             }
@@ -1284,7 +1216,7 @@ impl App {
             Some("new") => self.drop_on_new(selection),
             Some("folder") => {
                 if let Some(f) = self.sel_folder.clone() {
-                    self.request_batch(selection, None, f);
+                    self.request_batch(selection, f);
                 }
             }
             Some("news") => {
@@ -1366,7 +1298,7 @@ impl App {
             let many = dragging.as_ref().map_or(0, |d| d.len());
             let sub = match (target_ok, one) {
                 (false, _) => "zuerst einen Target-Table-Folder wählen".to_string(),
-                (true, None) if hover && many > 1 => format!("{many} Tische in einen gemeinsamen Folder – Name und Haupttisch im nächsten Schritt"),
+                (true, None) if hover && many > 1 => format!("{many} Tische – jeder bekommt einen eigenen Folder"),
                 (true, Some(t)) if hover => {
                     let name = scan::folder_name(&t.stem);
                     if Path::new(self.target.trim()).join(&name).exists() {
@@ -1485,7 +1417,7 @@ impl App {
         }
         match drop {
             Some((tables, None)) => self.drop_on_new(tables),
-            Some((tables, Some(dest))) => self.request_batch(tables, None, dest),
+            Some((tables, Some(dest))) => self.request_batch(tables, dest),
             None => {}
         }
     }
@@ -1647,7 +1579,6 @@ impl eframe::App for App {
             });
         });
         self.conflict_dialog(&ctx);
-        self.new_folder_dialog(&ctx);
         self.drag_label(&ctx);
         self.save_config();
     }
