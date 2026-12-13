@@ -588,6 +588,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let h = ui.spacing().interact_size.y;
                     ui.allocate_ui_with_layout(Vec2::new(label_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_min_width(label_w);
                         ui.label(RichText::new(label).strong().color(theme::YELLOW));
                     });
                     let gap = ui.spacing().item_spacing.x;
@@ -689,7 +690,7 @@ impl App {
                     let plan = self.plan_for(t, &folder);
                     let media_n = plan.count(plan::Kind::Media);
                     if media_n > 0 {
-                        let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, format!("▶ {media_n} Medien"), small.clone(), theme::ORANGE);
+                        let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, format!("{media_n} Medien"), small.clone(), theme::ORANGE);
                         x = r.left() - 12.0;
                     }
                     let comp = t.companion_text();
@@ -850,7 +851,7 @@ impl App {
                         }
                         Some(ti) => {
                             let table = &f.tables[ti];
-                            painter.text(egui::pos2(rect.left() + 26.0, y), egui::Align2::LEFT_CENTER, "▶", small, theme::GREEN);
+                            painter.text(egui::pos2(rect.left() + 26.0, y), egui::Align2::LEFT_CENTER, "▸", font.clone(), theme::GREEN);
                             ui.painter_at(rect.shrink2(Vec2::new(6.0, 0.0))).text(egui::pos2(rect.left() + 44.0, y), egui::Align2::LEFT_CENTER, table, font, theme::GREEN);
                             if resp.double_clicked() {
                                 launch = Some(f.path.join(table));
