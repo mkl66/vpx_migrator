@@ -1,6 +1,6 @@
 # Builds a release of the VPX Migrator for Windows and Linux, only for a version tag "v<version>"
 # (the version of Cargo.toml). Each build is packed as a zip with the program and the readmes
-# (English and German) and attached to the release. Pushes to master build nothing.
+# (English and German), directly in the zip without a folder, and attached to the release. Pushes to master build nothing.
 #
 # A release: push the tag as an annotated tag; its message becomes the text of the release.
 #     git tag -a v0.6.0 -m "..."   then   git push origin v0.6.0
@@ -48,16 +48,19 @@ jobs:
       - name: Pack
         shell: bash
         run: |
+          # the files lie directly in the zip, without a folder around them
           dir="vpx_migrator-$VERSION-${{ matrix.platform }}"
-          mkdir -p "dist/$dir/assets"
-          cp "target/release/${{ matrix.exe }}" README.md README.de.md "dist/$dir/"
-          cp assets/logo.png "dist/$dir/assets/"
-          cd dist
+          mkdir -p "dist/$dir"
+          cp "target/release/${{ matrix.exe }}" README.md README.de.md assets/logo.png "dist/$dir/"
+          # the logo of the readmes lies beside them
+          sed -i 's|src="assets/logo.png"|src="logo.png"|' "dist/$dir/README.md" "dist/$dir/README.de.md"
+          cd "dist/$dir"
           if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a -tzip "$dir.zip" "$dir" > /dev/null
+            7z a -tzip "../$dir.zip" ./* > /dev/null
           else
-            zip -rq "$dir.zip" "$dir"
+            zip -rq "../$dir.zip" .
           fi
+          cd ../..
           echo "ZIP=dist/$dir.zip" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v7
