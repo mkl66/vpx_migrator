@@ -47,6 +47,8 @@ enum ScanMsg {
     Scripts(u64, HashMap<String, ScriptInfo>),
     /// What is new in the source of migrated tables: table (lower case) -> changes
     Updates(u64, HashMap<String, Vec<String>>),
+    /// A target folder moved to the recycle bin (or why not)
+    Deleted(PathBuf, Result<(), String>),
 }
 
 /// A background reading of something a path of the configuration points to
@@ -173,6 +175,10 @@ struct App {
     rubber: Option<Rubber>,
     /// The selected target folder
     sel_folder: Option<PathBuf>,
+    /// The target folder the user wants to delete (the question is shown)
+    delete_ask: Option<PathBuf>,
+    /// The target folder being moved to the recycle bin
+    deleting: Option<PathBuf>,
     /// Opened folders of the target list
     expanded: std::collections::HashSet<PathBuf>,
     /// Migrated tables with something new in the source: table name (lower case) -> what
@@ -256,6 +262,8 @@ impl App {
             anchor: None,
             rubber: None,
             sel_folder: None,
+            delete_ask: None,
+            deleting: None,
             expanded: Default::default(),
             updates: HashMap::new(),
             updates_dirty: true,
@@ -475,6 +483,13 @@ impl App {
                     }
                     self.updates_dirty = true;
                 }
+                ScanMsg::Deleted(folder, r) => {
+                    self.deleting = None;
+                    match r {
+                        Ok(()) => self.forget_folder(&folder),
+                        Err(e) => self.msg(theme::RED, format!("✖ „{}“ nicht gelöscht: {e}", folder.display())),
+                    }
+                }
                 ScanMsg::Media(g, r) => {
                     self.media.receive(g, r);
                     self.updates_dirty = true;
@@ -594,6 +609,93 @@ impl App {
                 let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 target.folders.push(TargetFolder { name, path: dest.to_path_buf(), tables });
                 target.folders.sort_by_cached_key(|f| f.name.to_lowercase());
+            }
+        }
+    }
+
+    // ---------- deleting a target folder ----------
+
+    /// The source tables that were migrated into 'folder'
+    fn tables_in(&self, folder: &Path) -> Vec<String> {
+        self.sources.iter().filter(|t| self.placement(t).is_some_and(|(f, _)| f == folder)).map(|t| t.stem.clone()).collect()
+    }
+
+    /// Moves a target folder with all it holds to the recycle bin (in the background)
+    fn delete_folder(&mut self, folder: PathBuf) {
+        self.deleting = Some(folder.clone());
+        self.msg(theme::CYAN, format!("Lösche Folder „{}“ ...", folder.display()));
+        let (tx, ctx) = (self.scan_tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let r = trash::delete(&folder).map_err(|e| e.to_string());
+            let r = if r.is_ok() && folder.exists() { Err("der Folder ist noch da".to_string()) } else { r };
+            let _ = tx.send(ScanMsg::Deleted(folder, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// After a folder is deleted: its tables are no longer migrated and not marked in the source
+    fn forget_folder(&mut self, folder: &Path) {
+        let unmarked = self.tables_in(folder);
+        if let Some(target) = &mut self.target_data {
+            target.folders.retain(|f| f.path != folder);
+            target.vpx_names.retain(|_, f| f != folder);
+            target.pairs.retain(|(f, _)| f != folder);
+        }
+        self.links.retain(|_, l| l.folder != folder);
+        self.expanded.remove(folder);
+        if self.sel_folder.as_deref() == Some(folder) {
+            self.sel_folder = None;
+        }
+        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.msg(theme::GREEN, format!("✔ Folder „{name}“ in den Papierkorb verschoben"));
+        if !unmarked.is_empty() {
+            self.msg(theme::GRAY, format!("     nicht mehr als migriert markiert: {}", unmarked.join(", ")));
+        }
+        self.updates_dirty = true;
+        // a table of the same name in another folder counts again
+        self.scan_target();
+    }
+
+    fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(folder) = self.delete_ask.clone() else { return };
+        let files: Vec<String> = self.target_data.as_ref().and_then(|t| t.folders.iter().find(|f| f.path == folder)).map(|f| f.tables.clone()).unwrap_or_default();
+        let marked = self.tables_in(&folder);
+        let mut choice = None;
+        egui::Modal::new(Id::unique("delete")).show(ctx, |ui| {
+            ui.set_max_width(560.0);
+            theme::heading(ui, "Folder löschen?", theme::RED);
+            ui.label(RichText::new(folder.display().to_string()).strong().color(Color32::WHITE));
+            ui.label(RichText::new("Der Folder wird mit allem, was darin liegt (Tische, Backglass, Medien, ROMs, PuP-Pack ...), in den Papierkorb verschoben.").color(theme::TEXT));
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                if files.is_empty() {
+                    ui.label(RichText::new("  keine Tischdatei darin").color(theme::GRAY));
+                }
+                for t in &files {
+                    ui.label(RichText::new(format!("  • {t}")).color(theme::YELLOW));
+                }
+                if !marked.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("In der Quelle nicht mehr als migriert markiert:").color(theme::TEXT));
+                    for t in &marked {
+                        ui.label(RichText::new(format!("  • {t}")).color(theme::GREEN));
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if theme::button(ui, true, "In den Papierkorb") {
+                    choice = Some(true);
+                }
+                if theme::button(ui, true, "Abbrechen") || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    choice = Some(false);
+                }
+            });
+        });
+        if let Some(yes) = choice {
+            self.delete_ask = None;
+            if yes {
+                self.delete_folder(folder);
             }
         }
     }
@@ -1266,6 +1368,9 @@ impl App {
         let target_ok = Path::new(self.target.trim()).is_dir();
         let mut drop: Option<(Vec<usize>, Option<PathBuf>)> = None;
         let (mut toggle, mut launch, mut select): (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) = (None, None, None);
+        let mut ask_delete: Option<PathBuf> = None;
+        // no deleting while tables are copied (or wait for an answer)
+        let can_delete = self.outstanding == 0 && self.pending.is_empty() && self.deleting.is_none();
         theme::card(ui, theme::ORANGE, |ui| {
             ui.horizontal(|ui| {
                 theme::heading(ui, "Ziel-Folder", theme::ORANGE);
@@ -1377,8 +1482,15 @@ impl App {
                             } else if resp.clicked() {
                                 select = Some(f.path.clone());
                             }
+                            resp.context_menu(|ui| {
+                                let tip = if can_delete { "verschiebt den Folder mit allen Dateien in den Papierkorb" } else { "nicht während kopiert oder gelöscht wird" };
+                                if ui.add_enabled(can_delete, egui::Button::new(RichText::new("🗑  Folder löschen ...").color(theme::RED))).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                                    ask_delete = Some(f.path.clone());
+                                    ui.close();
+                                }
+                            });
                             if dragging.is_none() {
-                                resp.on_hover_text(RichText::new(format!("{}\nKlick: auswählen · Pfeil oder Doppelklick: aufklappen", f.path.display())).color(theme::GRAY));
+                                resp.on_hover_text(RichText::new(format!("{}\nKlick: auswählen · Pfeil oder Doppelklick: aufklappen · Rechtsklick: löschen", f.path.display())).color(theme::GRAY));
                             }
                         }
                         Some(ti) => {
@@ -1409,6 +1521,9 @@ impl App {
         }
         if let Some(t) = launch {
             self.launch(&t);
+        }
+        if ask_delete.is_some() {
+            self.delete_ask = ask_delete;
         }
         if let Some(f) = select {
             self.sel_folder = if self.sel_folder.as_ref() == Some(&f) { None } else { Some(f) };
@@ -1577,6 +1692,7 @@ impl eframe::App for App {
             });
         });
         self.conflict_dialog(&ctx);
+        self.delete_dialog(&ctx);
         self.drag_label(&ctx);
         self.save_config();
     }
