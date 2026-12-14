@@ -99,6 +99,8 @@ pub struct Plan {
     pub items: Vec<(Kind, Item)>,
     /// Parts that were asked for but are not there
     pub missing: Vec<String>,
+    /// Worth knowing, not missing (as a ROM alias)
+    pub notes: Vec<String>,
 }
 
 impl Plan {
@@ -141,6 +143,7 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
     let Sources { game, script, media, pinmame, pup } = src;
     let mut items = Vec::new();
     let mut missing = Vec::new();
+    let mut notes = Vec::new();
     // the name of the files of the table that are named after the folder for its main table
     let own = if main { folder } else { t.stem.as_str() };
     let mut add = |kind: Kind, src: PathBuf, rel: PathBuf| {
@@ -190,25 +193,33 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
             (None, _) => {} // a table without ROM (EM, original)
             (Some(_), None) => missing.push(tr!("ROM: PinMAME folder unknown", "ROM: PinMAME-Ordner unbekannt").into()),
             (Some(rom), Some(pm)) => {
-                let key = rom.to_lowercase();
+                // with an alias (VPMAlias.txt) PinMAME runs another ROM: its files are looked for under both names
+                let names = pm.rom_names(rom);
+                let real = pm.resolve(rom);
+                if !real.eq_ignore_ascii_case(rom) {
+                    notes.push(trf!("ROM {rom} is an alias of {real} (VPMAlias.txt)", "ROM {rom} ist ein Alias von {real} (VPMAlias.txt)"));
+                }
                 if o.rom {
-                    match pm.rom_file(rom).filter(|_| pm.roms.contains(&key)) {
-                        Some(f) => add(Kind::Rom, f, PathBuf::from("pinmame").join("roms").join(format!("{rom}.zip"))),
+                    match pm.rom_found(rom).and_then(|n| pm.rom_file(&n).map(|f| (n, f))) {
+                        Some((n, f)) => add(Kind::Rom, f, PathBuf::from("pinmame").join("roms").join(format!("{n}.zip"))),
+                        None if names.len() > 1 => missing.push(trf!("ROM {real}.zip (alias {rom}) not found", "ROM {real}.zip (Alias {rom}) nicht gefunden")),
                         None => missing.push(trf!("ROM {rom}.zip not found", "ROM {rom}.zip nicht gefunden")),
                     }
                 }
-                if o.nvram && pm.nvrams.contains(&key) {
-                    if let Some(f) = pm.nvram_file(rom) {
-                        add(Kind::Rom, f, PathBuf::from("pinmame").join("nvram").join(format!("{rom}.nv")));
+                if o.nvram {
+                    if let Some(n) = names.iter().find(|n| pm.nvrams.contains(&n.to_lowercase())) {
+                        if let Some(f) = pm.nvram_file(n) {
+                            add(Kind::Rom, f, PathBuf::from("pinmame").join("nvram").join(format!("{n}.nv")));
+                        }
                     }
                 }
                 if o.altsound {
-                    if let Some((dir, name)) = pm.altsound_of(rom) {
+                    if let Some((dir, name)) = names.iter().find_map(|n| pm.altsound_of(n)) {
                         add(Kind::AltSound, dir, PathBuf::from("altsound").join(name));
                     }
                 }
                 if o.altcolor {
-                    if let Some((dir, name, serum)) = pm.altcolor_of(rom) {
+                    if let Some((dir, name, serum)) = names.iter().find_map(|n| pm.altcolor_of(n)) {
                         let rel = if serum { PathBuf::from("serum").join(name) } else { PathBuf::from("pinmame").join("altcolor").join(name) };
                         add(Kind::AltColor, dir, rel);
                     }
@@ -220,8 +231,12 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
     if o.pup {
         // the pack the script names, else one named like the ROM
         let named: Vec<&String> = script.map(|s| s.pup.iter().collect()).unwrap_or_default();
-        let mut wanted: Vec<&str> = named.iter().map(|s| s.as_str()).collect();
-        wanted.extend(rom);
+        let mut wanted: Vec<String> = named.iter().map(|s| s.to_string()).collect();
+        wanted.extend(rom.map(str::to_string));
+        // also a pack named like the ROM of the alias
+        if let (Some(rom), Some(pm)) = (rom, pinmame) {
+            wanted.push(pm.resolve(rom));
+        }
         match pup {
             Some(p) => match wanted.iter().find_map(|w| p.packs.get(&w.to_lowercase())) {
                 Some(name) => add(Kind::Pup, p.dir.join(name), PathBuf::from("pupvideos").join(name)),
@@ -255,7 +270,7 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
             }
         }
     }
-    Plan { items, missing }
+    Plan { items, missing, notes }
 }
 
 /// The files to copy: folders are replaced by the files in them. (from, to) -> (from, to)

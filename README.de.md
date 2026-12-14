@@ -20,6 +20,7 @@ Lade das ZIP für dein System von der Seite [Releases](../../releases) herunter,
 - **Linux:** `vpx_migrator`. Falls nötig, vorher mit `chmod +x vpx_migrator` ausführbar machen.
 
 Die Sprache stellst du **rechts oben** ein (English / Deutsch). Beim ersten Start gilt die Sprache des Systems.
+Daneben wählst du das Aussehen: **Dunkel** (schwarzer Hintergrund wie beim VPX Optimizer) oder **Hell** (weißer Hintergrund).
 
 ## Das Fenster
 
@@ -32,7 +33,7 @@ Die Sprache stellst du **rechts oben** ein (English / Deutsch). Beim ersten Star
 | **VPX Exe** | VPinballX von VPX 10.9, zum Starten von Tischen per Doppelklick |
 | **PinUP Popper Datenbank** | `PUPDatabase.db`. Darin stehen Anzeigenamen, ROM-Namen und Mediennamen der Tische |
 | **PinUP Popper Medien** | Der Popper-Medienordner mit `Wheel`, `PlayField`, `BackGlass`, … (z. B. `PinUPSystem\POPMedia\Visual Pinball X`) |
-| **PinMAME-Ordner** | Der Ordner mit `roms`, `nvram`, `altsound`, `altcolor`. Leer lassen, um `VPinMAME` neben der VPX-Exe zu nehmen |
+| **PinMAME-Ordner** | Der Ordner mit `roms`, `nvram`, `altsound`, `altcolor` und `VPMAlias.txt`. Leer lassen, um `VPinMAME` neben der VPX-Exe zu nehmen |
 | **PuP-Videos** | Poppers Ordner `PUPVideos` mit den PuP-Packs |
 
 Rechts neben jedem Feld steht, ob es brauchbar ist, z. B. „✔ 812 Tische“ oder „✖ Ordner nicht gefunden“. Alle
@@ -52,7 +53,7 @@ Der Tisch (`.vpx`) selbst wird immer kopiert.
 
 Jede Zeile ist ein Tisch des Quellordners. Rechts in der Zeile stehen:
 
-- die ROM, rot, wenn sie im PinMAME-Ordner fehlt;
+- die ROM, rot, wenn sie im PinMAME-Ordner fehlt; bei einem Alias steht die ROM dabei, für die er steht (`alias → rom`);
 - **PuP**, **AC**, **AS**: ein PuP-Pack, AltColor oder AltSound wurde gefunden;
 - die Dateien neben dem Tisch (`directb2s info ini …`);
 - die Zahl der Mediendateien und die Größe.
@@ -114,6 +115,14 @@ Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün**. Se
 
 Während des Kopierens siehst du den Fortschritt und einen Knopf **Abbrechen**. Ein abgebrochener Tisch hinterlässt
 keine halb kopierten Dateien. Das Protokoll nennt jeden Schritt: was kopiert, übersprungen oder nicht gefunden wurde.
+
+## ROM-Aliase
+
+Ein Tisch kann einen ROM-Namen verlangen, der nur ein Alias ist: Die `VPMAlias.txt` im PinMAME-Ordner ordnet ihn
+der ROM zu, die PinMAME wirklich startet (Zeilen `alias,rom`). Der Migrator liest diese Datei und sucht ROM, NVRAM,
+AltSound, AltColor und PuP-Pack unter dem echten ROM-Namen (danach unter dem Alias). Die ROM wird unter ihrem echten
+Namen kopiert, z. B. `pinmame/roms/afm_113b.zip` für den Alias `afm_113`. Das Protokoll nennt den Alias: Die
+`VPMAlias.txt` der VPX-10.9-Installation braucht dieselbe Zeile.
 
 ## Das Layout im Ziel
 

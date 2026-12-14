@@ -20,6 +20,7 @@ Download the zip for your system from the [Releases](../../releases) page, unpac
 - **Linux:** `vpx_migrator`. If needed, make it executable first with `chmod +x vpx_migrator`.
 
 The language is chosen at the **top right** (English / Deutsch). The first start uses the language of the system.
+Beside it you choose the look: **Dark** (black background, as the VPX Optimizer) or **Light** (white background).
 
 ## The window
 
@@ -32,7 +33,7 @@ The language is chosen at the **top right** (English / Deutsch). The first start
 | **VPX Exe** | VPinballX of VPX 10.9, used to start tables by double click |
 | **PinUP Popper database** | `PUPDatabase.db`. It holds the display names, ROM names and media names of the tables |
 | **PinUP Popper media** | The Popper media folder with `Wheel`, `PlayField`, `BackGlass`, … (e.g. `PinUPSystem\POPMedia\Visual Pinball X`) |
-| **PinMAME folder** | The folder with `roms`, `nvram`, `altsound`, `altcolor`. Leave it empty to use `VPinMAME` beside the VPX exe |
+| **PinMAME folder** | The folder with `roms`, `nvram`, `altsound`, `altcolor` and `VPMAlias.txt`. Leave it empty to use `VPinMAME` beside the VPX exe |
 | **PuP videos** | Popper's `PUPVideos` folder with the PuP packs |
 
 Each field shows on its right whether it is usable, e.g. "✔ 812 tables" or "✖ folder not found". All entries and
@@ -51,7 +52,7 @@ The table (`.vpx`) itself is always copied.
 
 Each row is a table of the source folder. On the right of a row you see:
 
-- the ROM, red if it is missing in the PinMAME folder;
+- the ROM, red if it is missing in the PinMAME folder; an alias shows the ROM it stands for (`alias → rom`);
 - **PuP**, **AC**, **AS**: a PuP pack, AltColor or AltSound was found;
 - the files beside the table (`directb2s info ini …`);
 - the number of media files and the size.
@@ -111,6 +112,14 @@ is new. A **double click** on the table, or the button **"Migrate news (n)"**, c
 
 While copying, you see the progress and a **Cancel** button. A cancelled table leaves no half-copied files behind.
 The log lists every step: what was copied, skipped or missing.
+
+## ROM aliases
+
+A table may ask for a ROM name that is only an alias: the `VPMAlias.txt` in the PinMAME folder maps it to the ROM
+PinMAME really runs (lines `alias,rom`). The migrator reads this file and looks for the ROM, NVRAM, AltSound,
+AltColor and PuP pack under the real ROM name (and then under the alias). The ROM is copied under its real name,
+e.g. `pinmame/roms/afm_113b.zip` for the alias `afm_113`. The log notes the alias: the `VPMAlias.txt` of the
+VPX 10.9 installation needs the same line.
 
 ## The layout in the target
 

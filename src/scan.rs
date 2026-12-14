@@ -249,9 +249,31 @@ pub struct PinMame {
     pub altsound: HashMap<String, String>,
     /// AltColor folders: lower case -> (name, is Serum colorization)
     pub altcolor: HashMap<String, (String, bool)>,
+    /// ROM aliases of VPMAlias.txt: alias (lower case) -> the ROM PinMAME runs instead
+    pub aliases: HashMap<String, String>,
 }
 
 impl PinMame {
+    /// The ROM PinMAME runs for 'rom': its alias target (also over several aliases), else 'rom' itself
+    pub fn resolve(&self, rom: &str) -> String {
+        let mut name = rom.to_string();
+        for _ in 0..8 {
+            match self.aliases.get(&name.to_lowercase()) {
+                Some(target) if !target.eq_ignore_ascii_case(&name) => name = target.clone(),
+                _ => break,
+            }
+        }
+        name
+    }
+    /// The names to look for the files of 'rom': the ROM of its alias first, then 'rom' itself
+    pub fn rom_names(&self, rom: &str) -> Vec<String> {
+        let real = self.resolve(rom);
+        if real.eq_ignore_ascii_case(rom) { vec![rom.to_string()] } else { vec![real, rom.to_string()] }
+    }
+    /// The name of the ROM zip of 'rom' that is in the roms folder (over its alias if it has one)
+    pub fn rom_found(&self, rom: &str) -> Option<String> {
+        self.rom_names(rom).into_iter().find(|n| self.roms.contains(&n.to_lowercase()))
+    }
     pub fn rom_file(&self, rom: &str) -> Option<PathBuf> {
         Some(self.roms_dir.as_ref()?.join(format!("{rom}.zip")))
     }
@@ -306,7 +328,31 @@ pub fn scan_pinmame(dir: &Path) -> Result<PinMame, String> {
             (k, (name, serum))
         })
         .collect();
-    Ok(PinMame { dir: dir.to_path_buf(), roms_dir, nvram_dir, altsound_dir, altcolor_dir, roms, nvrams, altsound, altcolor })
+    let aliases = alias_file(dir).and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse_aliases(&t)).unwrap_or_default();
+    Ok(PinMame { dir: dir.to_path_buf(), roms_dir, nvram_dir, altsound_dir, altcolor_dir, roms, nvrams, altsound, altcolor, aliases })
+}
+
+/// VPMAlias.txt in the PinMAME folder, in any case of letters
+fn alias_file(dir: &Path) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case("VPMAlias.txt")).map(|e| e.path())
+}
+
+/// The lines "alias,rom" of VPMAlias.txt (comments start with # ; or //): alias (lower case) -> rom
+pub fn parse_aliases(text: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') || line.starts_with("//") {
+            continue;
+        }
+        let Some((alias, rom)) = line.split_once(',') else { continue };
+        let (alias, rom) = (alias.trim(), rom.split([',', '#', ';']).next().unwrap_or("").trim());
+        if !alias.is_empty() && !rom.is_empty() {
+            map.entry(alias.to_lowercase()).or_insert_with(|| rom.to_string());
+        }
+    }
+    map
 }
 
 /// The PuP packs: the subfolders of PUPVideos, lower case -> name
