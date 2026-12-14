@@ -157,6 +157,12 @@ pub const MEDIA: [(&str, &str, &str, bool); 8] = [
     ("Loading", "Loading", "Loading-Video", false),
 ];
 
+/// The label of entry 'i' of MEDIA in the current language
+pub fn media_label(i: usize) -> &'static str {
+    const ENGLISH: [&str; 8] = ["Wheel", "Playfield video", "Backglass video", "DMD video", "Topper", "Audio", "Launch audio", "Loading video"];
+    if crate::lang::german() { MEDIA[i].2 } else { ENGLISH[i] }
+}
+
 /// The media files of a Popper media folder (e.g. PinUpMedia\SS with Wheel, PlayField, ...),
 /// for each entry of MEDIA: file name without extension (lower case) -> files
 pub struct MediaIndex {
@@ -166,7 +172,7 @@ pub struct MediaIndex {
 
 pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
     if !dir.is_dir() {
-        return Err(format!("{}: Ordner nicht gefunden", dir.display()));
+        return Err(trf!("{}: folder not found", "{}: Ordner nicht gefunden", dir.display()));
     }
     let (mut by_type, mut folders, mut files) = (Vec::new(), 0, 0);
     for (popper, ..) in MEDIA {
@@ -189,7 +195,7 @@ pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
         by_type.push(map);
     }
     if folders == 0 {
-        return Err("keine Medien-Ordner (Wheel, PlayField, BackGlass ...) gefunden".into());
+        return Err(tr!("no media folders (Wheel, PlayField, BackGlass ...) found", "keine Medien-Ordner (Wheel, PlayField, BackGlass ...) gefunden").into());
     }
     Ok(MediaIndex { by_type, files })
 }
@@ -272,14 +278,14 @@ pub fn default_pinmame_dir(exe: &Path) -> Option<PathBuf> {
 /// Reads the PinMAME folder: its subfolders roms (or rom), nvram, altsound and altcolor
 pub fn scan_pinmame(dir: &Path) -> Result<PinMame, String> {
     if !dir.is_dir() {
-        return Err(format!("{}: Ordner nicht gefunden", dir.display()));
+        return Err(trf!("{}: folder not found", "{}: Ordner nicht gefunden", dir.display()));
     }
     let roms_dir = subdir(dir, &["roms", "rom"]);
     let nvram_dir = subdir(dir, &["nvram"]);
     let altsound_dir = subdir(dir, &["altsound"]);
     let altcolor_dir = subdir(dir, &["altcolor"]);
     if roms_dir.is_none() && altsound_dir.is_none() && altcolor_dir.is_none() {
-        return Err(format!("{}: keine Unterordner roms, altsound oder altcolor", dir.display()));
+        return Err(trf!("{}: no subfolders roms, altsound or altcolor", "{}: keine Unterordner roms, altsound oder altcolor", dir.display()));
     }
     let names = |d: Option<&PathBuf>, ext: &str| -> std::collections::HashSet<String> {
         d.and_then(|d| std::fs::read_dir(d).ok())
@@ -311,7 +317,7 @@ pub struct PupIndex {
 
 pub fn scan_pup(dir: &Path) -> Result<PupIndex, String> {
     if !dir.is_dir() {
-        return Err(format!("{}: Ordner nicht gefunden", dir.display()));
+        return Err(trf!("{}: folder not found", "{}: Ordner nicht gefunden", dir.display()));
     }
     Ok(PupIndex { dir: dir.to_path_buf(), packs: folders(Some(dir)) })
 }

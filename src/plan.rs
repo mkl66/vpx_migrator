@@ -121,6 +121,22 @@ pub struct Sources<'a> {
 }
 
 /// The files of table 't' for its folder named 'folder', as its main table ('main') or a side table
+/// The names Popper may give the media of a table: GameName, usually the same as the table file
+fn media_keys(t: &SourceTable, game: Option<&PopperGame>) -> Vec<String> {
+    let mut keys = vec![t.stem.to_lowercase()];
+    if let Some(g) = game.filter(|g| !g.name.is_empty()) {
+        keys.insert(0, g.name.to_lowercase());
+    }
+    keys
+}
+
+/// The wheel picture of a table in the Popper media (a picture format, not a video)
+pub fn wheel(t: &SourceTable, game: Option<&PopperGame>, media: Option<&MediaIndex>) -> Option<PathBuf> {
+    let wheels = media?.by_type.first()?;
+    let picture = |f: &&PathBuf| f.extension().is_some_and(|e| ["png", "apng", "jpg", "jpeg"].contains(&e.to_string_lossy().to_lowercase().as_str()));
+    media_keys(t, game).iter().filter_map(|k| wheels.get(k)).flatten().find(picture).cloned()
+}
+
 pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options) -> Plan {
     let Sources { game, script, media, pinmame, pup } = src;
     let mut items = Vec::new();
@@ -159,10 +175,10 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
         }
     }
     if o.b2s && !has_b2s {
-        missing.push("kein Backglass (.directb2s)".into());
+        missing.push(tr!("no backglass (.directb2s)", "kein Backglass (.directb2s)").into());
     }
     if o.ini && !has_ini {
-        missing.push("keine .ini".into());
+        missing.push(tr!("no .ini", "keine .ini").into());
     }
 
     // the ROM: from Popper, else from the script (cGameName)
@@ -170,15 +186,15 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
     let pinmame_parts = o.rom || o.nvram || o.altsound || o.altcolor;
     if pinmame_parts {
         match (rom, pinmame) {
-            (None, _) if game.is_none() && script.is_none() => missing.push("ROM: Tisch nicht in der Popper-Datenbank".into()),
+            (None, _) if game.is_none() && script.is_none() => missing.push(tr!("ROM: table not in the Popper database", "ROM: Tisch nicht in der Popper-Datenbank").into()),
             (None, _) => {} // a table without ROM (EM, original)
-            (Some(_), None) => missing.push("ROM: PinMAME-Ordner unbekannt".into()),
+            (Some(_), None) => missing.push(tr!("ROM: PinMAME folder unknown", "ROM: PinMAME-Ordner unbekannt").into()),
             (Some(rom), Some(pm)) => {
                 let key = rom.to_lowercase();
                 if o.rom {
                     match pm.rom_file(rom).filter(|_| pm.roms.contains(&key)) {
                         Some(f) => add(Kind::Rom, f, PathBuf::from("pinmame").join("roms").join(format!("{rom}.zip"))),
-                        None => missing.push(format!("ROM {rom}.zip nicht gefunden")),
+                        None => missing.push(trf!("ROM {rom}.zip not found", "ROM {rom}.zip nicht gefunden")),
                     }
                 }
                 if o.nvram && pm.nvrams.contains(&key) {
@@ -209,30 +225,27 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
         match pup {
             Some(p) => match wanted.iter().find_map(|w| p.packs.get(&w.to_lowercase())) {
                 Some(name) => add(Kind::Pup, p.dir.join(name), PathBuf::from("pupvideos").join(name)),
-                None if !named.is_empty() => missing.push(format!("PuP-Pack {} nicht gefunden", named[0])),
+                None if !named.is_empty() => missing.push(trf!("PuP pack {} not found", "PuP-Pack {} nicht gefunden", named[0])),
                 None => {}
             },
-            None if !named.is_empty() => missing.push("PuP: PuP-Videos-Ordner fehlt".into()),
+            None if !named.is_empty() => missing.push(tr!("PuP: PuP videos folder missing", "PuP: PuP-Videos-Ordner fehlt").into()),
             None => {}
         }
     }
 
     if o.media.iter().any(|m| *m) {
         match media {
-            None => missing.push("Medien: Popper-Media-Ordner fehlt".into()),
+            None => missing.push(tr!("Media: Popper media folder missing", "Medien: Popper-Media-Ordner fehlt").into()),
             Some(m) => {
-                // Popper names the media after GameName, usually the same as the table file
-                let mut keys = vec![t.stem.to_lowercase()];
-                if let Some(g) = game.filter(|g| !g.name.is_empty()) {
-                    keys.insert(0, g.name.to_lowercase());
-                }
-                for (i, (_, vpx_type, label, _)) in MEDIA.iter().enumerate() {
+                let keys = media_keys(t, game);
+                for (i, (_, vpx_type, ..)) in MEDIA.iter().enumerate() {
+                    let label = crate::scan::media_label(i);
                     if !o.media[i] {
                         continue;
                     }
                     let files: Vec<&PathBuf> = keys.iter().filter_map(|k| m.by_type.get(i).and_then(|t| t.get(k))).flatten().collect();
                     if files.is_empty() {
-                        missing.push(format!("kein {label}"));
+                        missing.push(trf!("no {label}", "kein {label}"));
                     }
                     for f in files {
                         let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
@@ -310,16 +323,16 @@ pub fn describe(files: &[(PathBuf, PathBuf)], changes: &[Change]) -> Vec<String>
             let newer = mine.len() - new;
             let mut parts = Vec::new();
             if new > 0 {
-                parts.push(format!("{new} noch nicht migriert"));
+                parts.push(trf!("{new} not migrated yet", "{new} noch nicht migriert"));
             }
             if newer > 0 {
-                parts.push(format!("{newer} in der Quelle neuer"));
+                parts.push(trf!("{newer} newer in the source", "{newer} in der Quelle neuer"));
             }
-            out.push(format!("{parent}\\{name}: {} Datei(en) – {}", mine.len(), parts.join(", ")));
+            out.push(trf!("{parent}{}{name}: {} file(s) – {}", "{parent}{}{name}: {} Datei(en) – {}", std::path::MAIN_SEPARATOR, mine.len(), parts.join(", ")));
         } else if mine[0].missing {
-            out.push(format!("noch nicht migriert: {name}"));
+            out.push(trf!("not migrated yet: {name}", "noch nicht migriert: {name}"));
         } else {
-            out.push(format!("in der Quelle neuer: {name}"));
+            out.push(trf!("newer in the source: {name}", "in der Quelle neuer: {name}"));
         }
     }
     out

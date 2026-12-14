@@ -113,12 +113,15 @@ mod tests {
         let f = std::env::temp_dir().join(format!("vpx_migrator_links_{}.tsv", std::process::id()));
         let _ = std::fs::remove_file(&f);
         let mut l = Links::load(Some(f.clone()));
-        let (a, b) = (Path::new(r"P:\T\AC-DC Premium.vpx"), Path::new(r"P:\T\AC-DC LE.vpx"));
-        let folder = PathBuf::from(r"D:\tables\AC-DC");
+        let src = std::env::temp_dir().join("T");
+        let (a, b) = (src.join("AC-DC Premium.vpx"), src.join("AC-DC LE.vpx"));
+        let (a, b) = (a.as_path(), b.as_path());
+        let folder = std::env::temp_dir().join("tables").join("AC-DC");
         l.set(a, Link { folder: folder.clone(), main: true });
         let old = l.set(b, Link { folder: folder.clone(), main: false });
         assert_eq!(old, None);
-        assert_eq!(l.main_of(Path::new(r"d:\TABLES\ac-dc")).map(|s| s.as_str()), Some("ac-dc premium.vpx"));
+        let upper = PathBuf::from(folder.to_string_lossy().to_uppercase());
+        assert_eq!(l.main_of(&upper).map(|s| s.as_str()), Some("ac-dc premium.vpx"));
         // read again from the file
         let mut l2 = Links::load(Some(f.clone()));
         assert_eq!(l2.get(b), Some(&Link { folder: folder.clone(), main: false }));

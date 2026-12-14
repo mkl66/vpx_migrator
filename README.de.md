@@ -1,0 +1,142 @@
+# VPX Migrator
+
+<img src="assets/logo.png" alt="Logo" width="160">
+
+[English](README.md)
+
+Bringt eine Tischsammlung von Visual Pinball X 10.8, bei der alle Tische in einem Ordner liegen und mit PinUP Popper
+verwaltet werden, in das **Layout von VPX 10.9 mit einem Ordner pro Tisch**. Mit jedem Tisch kopiert das Programm
+Backglass, `.ini`, `.info`, ROM, NVRAM, AltSound, AltColor/Serum, PuP-Pack und Frontend-Medien. Jede Datei bekommt
+den Namen und den Platz, den VPX 10.9 erwartet.
+
+Die Quelle wird nur gelesen. Der Migrator kopiert; er verschiebt nichts und ändert nichts an der alten Sammlung.
+
+## Herunterladen und starten
+
+Lade das ZIP für dein System von der Seite [Releases](../../releases) herunter, entpacke es und starte das Programm:
+
+- **Windows:** `vpx_migrator.exe`. Eine Installation ist nicht nötig. Das Programm ist nicht signiert; Windows
+  SmartScreen kann beim ersten Start warnen („Weitere Informationen“ → „Trotzdem ausführen“).
+- **Linux:** `vpx_migrator`. Falls nötig, vorher mit `chmod +x vpx_migrator` ausführbar machen.
+
+Die Sprache stellst du **rechts oben** ein (English / Deutsch). Beim ersten Start gilt die Sprache des Systems.
+
+## Das Fenster
+
+### 1. Konfiguration (oben)
+
+| Feld | Was hinein gehört |
+|---|---|
+| **Source-Table-Folder** | Der Ordner der alten Sammlung mit allen `.vpx`-Dateien (z. B. `…\Visual Pinball\Tables`) |
+| **Target-Table-Folder** | Der neue Tische-Ordner von VPX 10.9; jeder Tisch bekommt hier einen Unterordner |
+| **VPX Exe** | VPinballX von VPX 10.9, zum Starten von Tischen per Doppelklick |
+| **PinUP Popper Datenbank** | `PUPDatabase.db`. Darin stehen Anzeigenamen, ROM-Namen und Mediennamen der Tische |
+| **PinUP Popper Medien** | Der Popper-Medienordner mit `Wheel`, `PlayField`, `BackGlass`, … (z. B. `PinUPSystem\POPMedia\Visual Pinball X`) |
+| **PinMAME-Ordner** | Der Ordner mit `roms`, `nvram`, `altsound`, `altcolor`. Leer lassen, um `VPinMAME` neben der VPX-Exe zu nehmen |
+| **PuP-Videos** | Poppers Ordner `PUPVideos` mit den PuP-Packs |
+
+Rechts neben jedem Feld steht, ob es brauchbar ist, z. B. „✔ 812 Tische“ oder „✖ Ordner nicht gefunden“. Alle
+Eingaben und Schalter werden gespeichert: unter Windows in `%APPDATA%\vpx_migrator`, unter Linux in
+`~/.config/vpx_migrator`.
+
+### 2. Was migriert wird (Schalter)
+
+- **Tischdateien:** `.ini`, `.info`, Backglass (`.directb2s`), Script (`.vbs`) und weitere Dateien mit dem Namen des Tisches.
+- **PinMAME:** ROM, NVRAM (Highscores), AltSound, AltColor.
+- **Medien:** Wheel, Playfield-Video, Backglass-Video, DMD-Video, Topper, Audio, Launch-Audio, Loading-Video.
+- **PuP:** der PuP-Pack des Tisches.
+
+Der Tisch (`.vpx`) selbst wird immer kopiert.
+
+### 3. Quell-Tische (links)
+
+Jede Zeile ist ein Tisch des Quellordners. Rechts in der Zeile stehen:
+
+- die ROM, rot, wenn sie im PinMAME-Ordner fehlt;
+- **PuP**, **AC**, **AS**: ein PuP-Pack, AltColor oder AltSound wurde gefunden;
+- die Dateien neben dem Tisch (`directb2s info ini …`);
+- die Zahl der Mediendateien und die Größe.
+
+Die Farben des Tischnamens:
+
+- **✔ grün:** schon migriert.
+- **hellgrün:** migriert, aber in der Quelle gibt es Neues (eine neuere oder eine fehlende Datei).
+- **weiß:** noch nicht migriert.
+
+**Fährst du mit der Maus über einen Tisch**, siehst du sein Wheel (80×80), den Popper-Namen und die ROM sowie die
+Liste der Dateien, die kopiert werden oder wurden, mit ihren Namen im Ziel. Was fehlt, steht rot darunter
+(z. B. „ROM … nicht gefunden“).
+
+**Tische auswählen:**
+- Ein Klick wählt einen Tisch.
+- **Strg+Klick** nimmt einen Tisch zur Auswahl hinzu oder heraus; **Shift+Klick** wählt einen Bereich.
+- Maus drücken und **senkrecht ziehen** zieht eine Auswahl über mehrere Zeilen auf.
+- **Strg+A** wählt alle angezeigten Tische, **Esc** hebt die Auswahl auf.
+- Das Feld **Filter** zeigt nur die Tische, deren Name den Text enthält.
+
+### 4. Migrieren
+
+**Waagrecht ziehen**, von einem Tisch (oder der Auswahl) nach rechts:
+
+- auf **„+ Neuer Folder“**: Jeder Tisch bekommt einen eigenen Ordner mit seinem Namen;
+- auf einen **bestehenden Folder**: Alle gezogenen Tische werden in diesen Ordner kopiert.
+
+Dasselbe geht mit den Knöpfen über der Liste: **„→ Neuer Folder“** und **„→ Folder“**. Für „→ Folder“ zuerst rechts
+einen Folder anklicken.
+
+**Mehrere Tische in einem Folder** (z. B. die Varianten eines Tisches):
+- Der erste Tisch, der in einen Folder kommt, ist sein **Haupttisch**. Sein Backglass, seine `.info` und seine
+  Medien heißen wie der Folder.
+- Jeder weitere Tisch bekommt diese Dateien unter dem Namen seiner eigenen Tischdatei. VPX 10.9 sucht die Dateien
+  eines Tisches zuerst unter dem Namen der Tischdatei, dann unter dem Namen des Ordners.
+- Das Programm merkt sich, welcher Tisch in welchem Folder liegt. Ein Update kopiert so immer die Dateien des
+  richtigen Tisches.
+
+Liegen im Ziel schon Dateien, fragt ein Dialog: **Überschreiben**, **Nur fehlende kopieren** oder **Abbrechen**.
+Werden mehrere Tische auf einmal migriert, kann die Antwort für alle gelten.
+
+### 5. Aktualisieren
+
+Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün**. Sein Tooltip zeigt, was neu ist. Ein
+**Doppelklick** auf den Tisch oder der Knopf **„Neues migrieren (n)“** kopiert nur die neuen und geänderten Dateien.
+
+### 6. Ziel-Folder (rechts)
+
+- **Klick** wählt einen Folder. Der **Pfeil** oder ein **Doppelklick** klappt ihn auf und zeigt seine Tische. In
+  einem Folder mit mehreren Tischen ist der Haupttisch markiert.
+- **Doppelklick auf einen Tisch** in einem aufgeklappten Folder startet ihn mit VPX.
+- **Rechtsklick → „Folder löschen …“** verschiebt den Folder mit allem, was darin liegt, in den Papierkorb. Seine
+  Tische sind danach in der Quelle nicht mehr als migriert markiert. Auf einem Laufwerk ohne Papierkorb
+  (z. B. einem Netzlaufwerk) löscht das System endgültig.
+- **↻** liest den Zielordner neu ein.
+
+### 7. Statuszeile und Protokoll (unten)
+
+Während des Kopierens siehst du den Fortschritt und einen Knopf **Abbrechen**. Ein abgebrochener Tisch hinterlässt
+keine halb kopierten Dateien. Das Protokoll nennt jeden Schritt: was kopiert, übersprungen oder nicht gefunden wurde.
+
+## Das Layout im Ziel
+
+```text
+Tischname (Hersteller Jahr)/
+    Tischname (Hersteller Jahr).vpx           der Tisch (behält seinen Dateinamen)
+    <Tischdatei>.ini / .vbs                   nach der Tischdatei benannt
+    <Folder>.directb2s / .info                nach dem Folder benannt (Haupttisch)
+    pinmame/roms/<rom>.zip
+    pinmame/nvram/<rom>.nv
+    pinmame/altcolor/<rom>/                   PinMAME-Colorization (pin2dmd .pal/.vni/.pac)
+    serum/<rom>/                              Serum-Colorization (.cRZ/.cROM/.cROMc)
+    altsound/<rom>/
+    pupvideos/<pack>/                         PuP-Pack
+    medias/(Wheel) <Folder>.png               Frontend-Medien „(Typ) Name.ext“
+```
+
+## Bauen
+
+Benötigt wird Rust (stable):
+
+```
+cargo build --release
+```
+
+Das Programm liegt dann in `target/release/`. `cargo test --release` führt die Tests aus.

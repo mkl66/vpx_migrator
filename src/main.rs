@@ -9,6 +9,8 @@
 //! existing folder copies it into that folder.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[macro_use]
+mod lang;
 mod copy;
 mod links;
 mod plan;
@@ -173,6 +175,10 @@ struct App {
     /// Where a Shift click range starts
     anchor: Option<usize>,
     rubber: Option<Rubber>,
+    /// The language of the user interface
+    lang: lang::Lang,
+    /// The wheels shown in the tooltips of the source tables (none: no picture)
+    wheels: std::cell::RefCell<HashMap<PathBuf, Option<egui::TextureHandle>>>,
     /// The selected target folder
     sel_folder: Option<PathBuf>,
     /// The target folder the user wants to delete (the question is shown)
@@ -193,8 +199,34 @@ struct App {
     ctx: egui::Context,
 }
 
+/// The settings: %APPDATA%\\vpx_migrator on Windows, ~/.config/vpx_migrator on Linux
 fn config_file() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|b| PathBuf::from(b).join("vpx_migrator").join("gui.ini"))
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    base.map(|b| b.join("vpx_migrator").join("gui.ini"))
+}
+
+/// Whether 'p' is a program: an .exe on Windows, an executable file on Linux
+fn is_program(p: &Path) -> bool {
+    if !p.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        true
+    }
 }
 
 /// Size in German notation
@@ -262,6 +294,8 @@ impl App {
             anchor: None,
             rubber: None,
             sel_folder: None,
+            lang: lang::Lang::system(),
+            wheels: Default::default(),
             delete_ask: None,
             deleting: None,
             expanded: Default::default(),
@@ -284,6 +318,7 @@ impl App {
                     "media" => app.media_path = v.into(),
                     "pinmame" => app.pinmame_path = v.into(),
                     "pupvideos" => app.pup_path = v.into(),
+                    "lang" => app.lang = lang::Lang::from_code(v).unwrap_or(app.lang),
                     // up to 0.2: the ROM folder, VPinMAME\roms
                     "roms" if app.pinmame_path.is_empty() && !v.is_empty() => {
                         let p = Path::new(v);
@@ -300,12 +335,14 @@ impl App {
                 }
             }
         }
+        lang::set(app.lang);
         app.saved_config = app.config_text();
         app
     }
 
     fn config_text(&self) -> String {
         let mut text = format!("source={}\ntarget={}\nvpx_exe={}\npopper_db={}\nmedia={}\npinmame={}\npupvideos={}\n", self.source.trim(), self.target.trim(), self.vpx_exe.trim(), self.popper_db.trim(), self.media_path.trim(), self.pinmame_path.trim(), self.pup_path.trim());
+        text += &format!("lang={}\n", self.lang.code());
         let mut opts = self.opts.clone();
         for (k, v) in opts.fields() {
             text += &format!("{k}={}\n", if *v { 1 } else { 0 });
@@ -487,7 +524,7 @@ impl App {
                     self.deleting = None;
                     match r {
                         Ok(()) => self.forget_folder(&folder),
-                        Err(e) => self.msg(theme::RED, format!("✖ „{}“ nicht gelöscht: {e}", folder.display())),
+                        Err(e) => self.msg(theme::RED, trf!("✖ \"{}\" not deleted: {e}", "✖ „{}“ nicht gelöscht: {e}", folder.display())),
                     }
                 }
                 ScanMsg::Media(g, r) => {
@@ -523,9 +560,9 @@ impl App {
                 copy::Event::Done { table, dest, copied, skipped } => {
                     self.finish_job();
                     let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    let mut text = format!("✔ {table}  →  {folder}   ({copied} Datei{} kopiert", if copied == 1 { "" } else { "en" });
+                    let mut text = if copied == 1 { trf!("✔ {table}  →  {folder}   (1 file copied", "✔ {table}  →  {folder}   (1 Datei kopiert") } else { trf!("✔ {table}  →  {folder}   ({copied} files copied", "✔ {table}  →  {folder}   ({copied} Dateien kopiert") };
                     if skipped > 0 {
-                        text += &format!(", {skipped} übersprungen");
+                        text += &trf!(", {skipped} skipped", ", {skipped} übersprungen");
                     }
                     text.push(')');
                     self.msg(theme::GREEN, text);
@@ -538,7 +575,7 @@ impl App {
                 }
                 copy::Event::Cancelled { table } => {
                     self.finish_job();
-                    self.msg(theme::ORANGE, format!("Abgebrochen: {table}"));
+                    self.msg(theme::ORANGE, trf!("Cancelled: {table}", "Abgebrochen: {table}"));
                 }
             }
         }
@@ -613,6 +650,21 @@ impl App {
         }
     }
 
+    /// The wheel picture of a table as a texture: read once, made small (none: not readable)
+    fn wheel_texture(&self, ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+        let mut cache = self.wheels.borrow_mut();
+        cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+                // twice the size shown, for sharp pictures on screens with scaling
+                let img = img.thumbnail(160, 160).to_rgba8();
+                let image = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                Some(ctx.load_texture(format!("wheel:{}", path.display()), image, egui::TextureOptions::LINEAR))
+            })
+            .clone()
+    }
+
     // ---------- deleting a target folder ----------
 
     /// The source tables that were migrated into 'folder'
@@ -623,11 +675,11 @@ impl App {
     /// Moves a target folder with all it holds to the recycle bin (in the background)
     fn delete_folder(&mut self, folder: PathBuf) {
         self.deleting = Some(folder.clone());
-        self.msg(theme::CYAN, format!("Lösche Folder „{}“ ...", folder.display()));
+        self.msg(theme::CYAN, trf!("Deleting folder \"{}\" ...", "Lösche Folder „{}“ ...", folder.display()));
         let (tx, ctx) = (self.scan_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let r = trash::delete(&folder).map_err(|e| e.to_string());
-            let r = if r.is_ok() && folder.exists() { Err("der Folder ist noch da".to_string()) } else { r };
+            let r = if r.is_ok() && folder.exists() { Err(tr!("the folder is still there", "der Folder ist noch da").to_string()) } else { r };
             let _ = tx.send(ScanMsg::Deleted(folder, r));
             ctx.request_repaint();
         });
@@ -647,9 +699,9 @@ impl App {
             self.sel_folder = None;
         }
         let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.msg(theme::GREEN, format!("✔ Folder „{name}“ in den Papierkorb verschoben"));
+        self.msg(theme::GREEN, trf!("✔ Folder \"{name}\" moved to the recycle bin", "✔ Folder „{name}“ in den Papierkorb verschoben"));
         if !unmarked.is_empty() {
-            self.msg(theme::GRAY, format!("     nicht mehr als migriert markiert: {}", unmarked.join(", ")));
+            self.msg(theme::GRAY, trf!("     no longer marked as migrated: {}", "     nicht mehr als migriert markiert: {}", unmarked.join(", ")));
         }
         self.updates_dirty = true;
         // a table of the same name in another folder counts again
@@ -663,20 +715,20 @@ impl App {
         let mut choice = None;
         egui::Modal::new(Id::unique("delete")).show(ctx, |ui| {
             ui.set_max_width(560.0);
-            theme::heading(ui, "Folder löschen?", theme::RED);
+            theme::heading(ui, tr!("Delete folder?", "Folder löschen?"), theme::RED);
             ui.label(RichText::new(folder.display().to_string()).strong().color(Color32::WHITE));
-            ui.label(RichText::new("Der Folder wird mit allem, was darin liegt (Tische, Backglass, Medien, ROMs, PuP-Pack ...), in den Papierkorb verschoben.").color(theme::TEXT));
+            ui.label(RichText::new(tr!("The folder is moved to the recycle bin with everything in it (tables, backglass, media, ROMs, PuP pack ...).", "Der Folder wird mit allem, was darin liegt (Tische, Backglass, Medien, ROMs, PuP-Pack ...), in den Papierkorb verschoben.")).color(theme::TEXT));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                 if files.is_empty() {
-                    ui.label(RichText::new("  keine Tischdatei darin").color(theme::GRAY));
+                    ui.label(RichText::new(tr!("  no table file in it", "  keine Tischdatei darin")).color(theme::GRAY));
                 }
                 for t in &files {
                     ui.label(RichText::new(format!("  • {t}")).color(theme::YELLOW));
                 }
                 if !marked.is_empty() {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("In der Quelle nicht mehr als migriert markiert:").color(theme::TEXT));
+                    ui.label(RichText::new(tr!("No longer marked as migrated in the source:", "In der Quelle nicht mehr als migriert markiert:")).color(theme::TEXT));
                     for t in &marked {
                         ui.label(RichText::new(format!("  • {t}")).color(theme::GREEN));
                     }
@@ -684,10 +736,10 @@ impl App {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if theme::button(ui, true, "In den Papierkorb") {
+                if theme::button(ui, true, tr!("Move to recycle bin", "In den Papierkorb")) {
                     choice = Some(true);
                 }
-                if theme::button(ui, true, "Abbrechen") || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if theme::button(ui, true, tr!("Cancel", "Abbrechen")) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     choice = Some(false);
                 }
             });
@@ -731,7 +783,7 @@ impl App {
         // noted now, so that the next table of a batch into the same folder knows it is not the main table
         let old_link = self.links.set(&source_vpx, Link { folder: dest.clone(), main });
         if !main {
-            self.msg(theme::GRAY, format!("     {table}: weiterer Tisch in „{folder}“ – Backglass, .info und Medien unter „{table}“"));
+            self.msg(theme::GRAY, trf!("     {table}: further table in \"{folder}\" – backglass, .info and media named \"{table}\"", "     {table}: weiterer Tisch in „{folder}“ – Backglass, .info und Medien unter „{table}“"));
         }
         let job = copy::Job { table: table.clone(), files, dest, overwrite: false };
         if conflicts.is_empty() {
@@ -776,10 +828,10 @@ impl App {
         let (table, is_new) = (job.table.clone(), !job.dest.exists());
         if self.job_tx.send(job).is_ok() {
             self.outstanding += 1;
-            let what = if is_new { "neuer Folder" } else { "Folder" };
+            let what = if is_new { tr!("new folder", "neuer Folder") } else { "Folder" };
             self.msg(theme::CYAN, format!("{table}  →  {what} '{folder}'"));
         } else {
-            self.msg(theme::RED, "Der Kopier-Vorgang läuft nicht mehr – bitte das Programm neu starten.");
+            self.msg(theme::RED, tr!("The copying no longer runs – please restart the program.", "Der Kopier-Vorgang läuft nicht mehr – bitte das Programm neu starten."));
         }
     }
 
@@ -803,9 +855,9 @@ impl App {
         let mut same = self.pending_same;
         egui::Modal::new(Id::unique("conflict")).show(ctx, |ui| {
             ui.set_max_width(560.0);
-            theme::heading(ui, "Dateien schon vorhanden", theme::ORANGE);
+            theme::heading(ui, tr!("Files already there", "Dateien schon vorhanden"), theme::ORANGE);
             ui.label(RichText::new(&p.job.table).strong().color(Color32::WHITE));
-            ui.label(RichText::new(format!("In {folder} gibt es schon:")).color(theme::TEXT));
+            ui.label(RichText::new(trf!("Already in {folder}:", "In {folder} gibt es schon:")).color(theme::TEXT));
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for c in &p.conflicts {
                     ui.label(RichText::new(format!("  • {c}")).color(theme::YELLOW));
@@ -813,16 +865,16 @@ impl App {
             });
             ui.add_space(6.0);
             if more > 0 {
-                ui.checkbox(&mut same, format!("für die {more} weiteren Tische genauso"));
+                ui.checkbox(&mut same, trf!("the same for the {more} further tables", "für die {more} weiteren Tische genauso"));
             }
             ui.horizontal(|ui| {
-                if theme::button(ui, true, "Überschreiben") {
+                if theme::button(ui, true, tr!("Overwrite", "Überschreiben")) {
                     choice = Some(Some(true));
                 }
-                if p.conflicts.len() < p.job.files.len() && theme::button(ui, true, "Nur fehlende kopieren") {
+                if p.conflicts.len() < p.job.files.len() && theme::button(ui, true, tr!("Copy only missing", "Nur fehlende kopieren")) {
                     choice = Some(Some(false));
                 }
-                if theme::button(ui, true, "Abbrechen") {
+                if theme::button(ui, true, tr!("Cancel", "Abbrechen")) {
                     choice = Some(None);
                 }
             });
@@ -842,7 +894,7 @@ impl App {
                     }
                     None => {
                         self.links.restore(&p.source_vpx, p.old_link);
-                        self.msg(theme::GRAY, format!("Nicht kopiert: {}", p.job.table));
+                        self.msg(theme::GRAY, trf!("Not copied: {}", "Nicht kopiert: {}", p.job.table));
                     }
                 }
             }
@@ -865,7 +917,23 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 theme::title(ui, "VPX Migrator");
-                ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"), "   ·   VPX 10.8 (Popper)  →  VPX 10.9, ein Ordner pro Tisch")).size(11.0).color(theme::GRAY));
+                let sub = trf!("Version {}   ·   VPX 10.8 (Popper)  →  VPX 10.9, one folder per table", "Version {}   ·   VPX 10.8 (Popper)  →  VPX 10.9, ein Ordner pro Tisch", env!("CARGO_PKG_VERSION"));
+                ui.label(RichText::new(sub).size(11.0).color(theme::GRAY));
+            });
+            // the language, as in the VPX Optimizer
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut l = self.lang;
+                egui::ComboBox::from_id_salt("lang").selected_text(l.name()).show_ui(ui, |ui| {
+                    for choice in [lang::Lang::English, lang::Lang::German] {
+                        ui.selectable_value(&mut l, choice, choice.name());
+                    }
+                });
+                if l != self.lang {
+                    self.lang = l;
+                    lang::set(l);
+                    // the texts of the lists (what is new) are made again in the new language
+                    self.updates_dirty = true;
+                }
             });
         });
         theme::rainbow_line(ui);
@@ -877,41 +945,41 @@ impl App {
         } else if let Some(e) = &self.source_err {
             (theme::RED, format!("✖ {e}"))
         } else if !Path::new(self.source.trim()).is_dir() {
-            (theme::RED, "✖ Ordner nicht gefunden".into())
+            (theme::RED, tr!("✖ folder not found", "✖ Ordner nicht gefunden").into())
         } else if self.source_scanning {
-            (theme::YELLOW, "lese ...".into())
+            (theme::YELLOW, tr!("reading ...", "lese ...").into())
         } else if self.scripts_busy {
             let (done, all) = (self.scripts_progress.0.load(Ordering::Relaxed), self.scripts_progress.1.load(Ordering::Relaxed));
-            (theme::YELLOW, format!("lese Scripts {done}/{all}"))
+            (theme::YELLOW, trf!("reading scripts {done}/{all}", "lese Scripts {done}/{all}"))
         } else {
-            (theme::GREEN, format!("✔ {} Tische", self.sources.len()))
+            (theme::GREEN, trf!("✔ {} tables", "✔ {} Tische", self.sources.len()))
         };
         let tgt_status = if self.target.trim().is_empty() {
             (theme::GRAY, String::new())
         } else if let Some(e) = &self.target_err {
             (theme::RED, format!("✖ {e}"))
         } else if !Path::new(self.target.trim()).is_dir() {
-            (theme::RED, "✖ Ordner nicht gefunden".into())
+            (theme::RED, tr!("✖ folder not found", "✖ Ordner nicht gefunden").into())
         } else if let Some(t) = self.target_data.as_ref().filter(|_| !self.target_scanning) {
-            (theme::GREEN, format!("✔ {} Folder", t.folders.len()))
+            (theme::GREEN, trf!("✔ {} folders", "✔ {} Folder", t.folders.len()))
         } else {
-            (theme::YELLOW, "lese ...".into())
+            (theme::YELLOW, tr!("reading ...", "lese ...").into())
         };
         let exe = self.vpx_exe.trim();
         let exe_status = if exe.is_empty() {
             (theme::GRAY, String::new())
-        } else if !(Path::new(exe).is_file() && exe.to_lowercase().ends_with(".exe")) {
-            (theme::RED, "✖ keine .exe gefunden".into())
+        } else if !is_program(Path::new(exe)) {
+            (theme::RED, tr!("✖ no program found", "✖ kein Programm gefunden").into())
         } else {
-            (theme::GREEN, "✔ gefunden".into())
+            (theme::GREEN, tr!("✔ found", "✔ gefunden").into())
         };
         let rom_status = if let Some(pm) = &self.pinmame.data {
-            let from = if self.pinmame_path.trim().is_empty() { format!(" (aus {})", pm.dir.display()) } else { String::new() };
+            let from = if self.pinmame_path.trim().is_empty() { trf!(" (from {})", " (aus {})", pm.dir.display()) } else { String::new() };
             (theme::GREEN, format!("✔ {} ROMs, {} AltSound, {} AltColor{from}", pm.roms.len(), pm.altsound.len(), pm.altcolor.len()))
         } else if let Some(e) = &self.pinmame.error {
             (theme::RED, format!("✖ {e}"))
         } else if self.pinmame.busy {
-            (theme::YELLOW, "lese ...".into())
+            (theme::YELLOW, tr!("reading ...", "lese ...").into())
         } else {
             (theme::GRAY, String::new())
         };
@@ -920,27 +988,27 @@ impl App {
         } else if let Some(e) = &self.popper_err {
             (theme::RED, format!("✖ {e}"))
         } else if !Path::new(self.popper_db.trim()).is_file() {
-            (theme::RED, "✖ Datei nicht gefunden".into())
+            (theme::RED, tr!("✖ file not found", "✖ Datei nicht gefunden").into())
         } else {
-            (theme::GREEN, format!("✔ {} Spiele", self.popper.len()))
+            (theme::GREEN, trf!("✔ {} games", "✔ {} Spiele", self.popper.len()))
         };
         let pup_status = if self.pup_path.trim().is_empty() {
             (theme::GRAY, String::new())
         } else if let Some(e) = &self.pup.error {
             (theme::RED, format!("✖ {e}"))
         } else if let Some(p) = &self.pup.data {
-            (theme::GREEN, format!("✔ {} PuP-Packs", p.packs.len()))
+            (theme::GREEN, trf!("✔ {} PuP packs", "✔ {} PuP-Packs", p.packs.len()))
         } else {
-            (theme::YELLOW, "lese ...".into())
+            (theme::YELLOW, tr!("reading ...", "lese ...").into())
         };
         let media_status = if self.media_path.trim().is_empty() {
             (theme::GRAY, String::new())
         } else if let Some(e) = &self.media.error {
             (theme::RED, format!("✖ {e}"))
         } else if let Some(m) = &self.media.data {
-            (theme::GREEN, format!("✔ {} Dateien", m.files))
+            (theme::GREEN, trf!("✔ {} files", "✔ {} Dateien", m.files))
         } else {
-            (theme::YELLOW, "lese ...".into())
+            (theme::YELLOW, tr!("reading ...", "lese ...").into())
         };
 
         theme::card(ui, theme::CYAN, |ui| {
@@ -948,10 +1016,10 @@ impl App {
                 ("Source-Table-Folder:", &mut self.source, Kind::Folder, src_status),
                 ("Target-Table-Folder:", &mut self.target, Kind::Folder, tgt_status),
                 ("VPX Exe:", &mut self.vpx_exe, Kind::Exe, exe_status),
-                ("PinUP Popper Datenbank:", &mut self.popper_db, Kind::Database, db_status),
-                ("PinUP Popper Medien:", &mut self.media_path, Kind::Folder, media_status),
-                ("PinMAME-Ordner:", &mut self.pinmame_path, Kind::Folder, rom_status),
-                ("PuP-Videos:", &mut self.pup_path, Kind::Folder, pup_status),
+                (tr!("PinUP Popper database:", "PinUP Popper Datenbank:"), &mut self.popper_db, Kind::Database, db_status),
+                (tr!("PinUP Popper media:", "PinUP Popper Medien:"), &mut self.media_path, Kind::Folder, media_status),
+                (tr!("PinMAME folder:", "PinMAME-Ordner:"), &mut self.pinmame_path, Kind::Folder, rom_status),
+                (tr!("PuP videos:", "PuP-Videos:"), &mut self.pup_path, Kind::Folder, pup_status),
             ];
             let (label_w, button_w, status_w) = (185.0, 86.0, 170.0);
             for (label, value, kind, (color, status)) in rows {
@@ -965,7 +1033,7 @@ impl App {
                     let width = (ui.available_width() - button_w - status_w - 2.0 * gap).max(150.0);
                     ui.add(egui::TextEdit::singleline(value).desired_width(width));
                     ui.allocate_ui_with_layout(Vec2::new(button_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if theme::button(ui, true, "Wählen ...") {
+                        if theme::button(ui, true, tr!("Choose ...", "Wählen ...")) {
                             if let Some(p) = pick(kind, value) {
                                 *value = p;
                             }
@@ -985,27 +1053,27 @@ impl App {
         theme::card(ui, theme::GREEN, |ui| {
             let o = &mut self.opts;
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Tischdateien:").strong().color(theme::YELLOW));
+                ui.label(RichText::new(tr!("Table files:", "Tischdateien:")).strong().color(theme::YELLOW));
                 ui.checkbox(&mut o.ini, ".ini");
                 ui.checkbox(&mut o.info, ".info");
                 ui.checkbox(&mut o.b2s, "Backglass (.directb2s)");
                 ui.checkbox(&mut o.vbs, "Script (.vbs)");
-                ui.checkbox(&mut o.other, "weitere Dateien gleichen Namens");
+                ui.checkbox(&mut o.other, tr!("other files of the same name", "weitere Dateien gleichen Namens"));
                 ui.add_space(16.0);
                 ui.label(RichText::new("PinMAME:").strong().color(theme::YELLOW));
                 ui.checkbox(&mut o.rom, "ROM");
-                ui.checkbox(&mut o.nvram, "NVRAM (Highscores)");
+                ui.checkbox(&mut o.nvram, tr!("NVRAM (high scores)", "NVRAM (Highscores)"));
                 ui.checkbox(&mut o.altsound, "AltSound");
                 ui.checkbox(&mut o.altcolor, "AltColor");
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Medien:").strong().color(theme::YELLOW));
-                for (i, (.., label, _)) in MEDIA.iter().enumerate() {
-                    ui.checkbox(&mut o.media[i], *label);
+                ui.label(RichText::new(tr!("Media:", "Medien:")).strong().color(theme::YELLOW));
+                for i in 0..MEDIA.len() {
+                    ui.checkbox(&mut o.media[i], scan::media_label(i));
                 }
                 ui.add_space(16.0);
                 ui.label(RichText::new("PuP:").strong().color(theme::YELLOW));
-                ui.checkbox(&mut o.pup, "PuP-Pack");
+                ui.checkbox(&mut o.pup, tr!("PuP pack", "PuP-Pack"));
             });
         });
     }
@@ -1022,7 +1090,7 @@ impl App {
         let mut shown: Vec<usize> = Vec::new();
         theme::card(ui, theme::PINK, |ui| {
             ui.horizontal(|ui| {
-                theme::heading(ui, "Quell-Tische", theme::PINK);
+                theme::heading(ui, tr!("Source tables", "Quell-Tische"), theme::PINK);
                 ui.label(RichText::new(format!("{}", self.sources.len())).color(theme::GRAY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let refresh = theme::button(ui, Path::new(self.source.trim()).is_dir(), "↻");
@@ -1040,35 +1108,35 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let hint = |ui: &mut egui::Ui, text: &str, color: Color32| ui.label(RichText::new(text).size(11.0).color(color));
-                hint(ui, "Waagrecht auf einen Folder ziehen · senkrecht aufziehen, Strg- oder Shift-Klick: auswählen ·", theme::GRAY);
-                hint(ui, "✔ migriert", theme::GREEN);
-                hint(ui, "· hellgrün: Neues in der Quelle", theme::LIGHT_GREEN);
+                hint(ui, tr!("Drag sideways onto a folder · drag up or down, Ctrl or Shift click: select ·", "Waagrecht auf einen Folder ziehen · senkrecht aufziehen, Strg- oder Shift-Klick: auswählen ·"), theme::GRAY);
+                hint(ui, tr!("✔ migrated", "✔ migriert"), theme::GREEN);
+                hint(ui, tr!("· light green: news in the source", "· hellgrün: Neues in der Quelle"), theme::LIGHT_GREEN);
             });
             // always there, so that the list does not move when something gets selected
             let any = !self.selected.is_empty();
             {
                 ui.horizontal_wrapped(|ui| {
                     if any {
-                        ui.label(RichText::new(format!("{} ausgewählt", self.selected.len())).strong().color(theme::PINK));
+                        ui.label(RichText::new(trf!("{} selected", "{} ausgewählt", self.selected.len())).strong().color(theme::PINK));
                     } else {
-                        ui.label(RichText::new("nichts ausgewählt").color(theme::GRAY));
+                        ui.label(RichText::new(tr!("nothing selected", "nichts ausgewählt")).color(theme::GRAY));
                     }
-                    if theme::button(ui, target_ok && any, "→ Neuer Folder") {
+                    if theme::button(ui, target_ok && any, tr!("→ New folder", "→ Neuer Folder")) {
                         action = Some("new");
                     }
                     let to_folder = match &self.sel_folder {
                         Some(f) => format!("→ „{}“", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                        None => "→ Folder (rechts anklicken)".to_string(),
+                        None => tr!("→ Folder (click one on the right)", "→ Folder (rechts anklicken)").to_string(),
                     };
                     if theme::button(ui, any && self.sel_folder.is_some(), &to_folder) {
                         action = Some("folder");
                     }
                     let news = self.selected.iter().filter(|&&i| self.sources.get(i).is_some_and(|t| self.updates.contains_key(&t.stem.to_lowercase()) && self.placement(t).is_some())).count();
                     // always there (greyed out when nothing is new), so that the list does not move
-                    if theme::button(ui, news > 0, &format!("Neues migrieren ({news})")) {
+                    if theme::button(ui, news > 0, &trf!("Migrate news ({news})", "Neues migrieren ({news})")) {
                         action = Some("news");
                     }
-                    if theme::button(ui, any, "Auswahl aufheben") {
+                    if theme::button(ui, any, tr!("Clear selection", "Auswahl aufheben")) {
                         action = Some("clear");
                     }
                 });
@@ -1164,7 +1232,7 @@ impl App {
                     let plan = self.plan_for(t, &folder, main);
                     let media_n = plan.count(plan::Kind::Media);
                     if media_n > 0 {
-                        let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, format!("{media_n} Medien"), small.clone(), theme::ORANGE);
+                        let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, trf!("{media_n} media", "{media_n} Medien"), small.clone(), theme::ORANGE);
                         x = r.left() - 12.0;
                     }
                     let comp = t.companion_text();
@@ -1198,33 +1266,43 @@ impl App {
                         continue;
                     }
                     resp.on_hover_ui(|ui| {
-                        ui.label(RichText::new(&t.stem).strong().color(Color32::WHITE));
-                        match game {
-                            Some(g) => {
-                                ui.label(RichText::new(format!("Popper: {}", g.display)).color(theme::CYAN));
-                                if !g.rom.is_empty() {
-                                    ui.label(RichText::new(format!("ROM: {}", g.rom)).color(theme::CYAN));
+                        // beside the name the wheel, if there is one
+                        let wheel = plan::wheel(t, game, self.media.data.as_ref()).and_then(|p| self.wheel_texture(ui.ctx(), &p));
+                        ui.horizontal(|ui| {
+                            if let Some(tex) = &wheel {
+                                let size = tex.resolution_vec2();
+                                ui.image((tex.id(), size * (80.0 / size.x.max(size.y).max(1.0))));
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&t.stem).strong().color(Color32::WHITE));
+                                match game {
+                                    Some(g) => {
+                                        ui.label(RichText::new(format!("Popper: {}", g.display)).color(theme::CYAN));
+                                        if !g.rom.is_empty() {
+                                            ui.label(RichText::new(format!("ROM: {}", g.rom)).color(theme::CYAN));
+                                        }
+                                    }
+                                    None if !self.popper.is_empty() => {
+                                        ui.label(RichText::new(tr!("not in the Popper database", "nicht in der Popper-Datenbank")).color(theme::ORANGE));
+                                    }
+                                    None => {}
                                 }
-                            }
-                            None if !self.popper.is_empty() => {
-                                ui.label(RichText::new("nicht in der Popper-Datenbank").color(theme::ORANGE));
-                            }
-                            None => {}
-                        }
+                            });
+                        });
                         if let Some(news) = news {
-                            ui.label(RichText::new("Neu in der Quelle seit der Migration:").color(theme::LIGHT_GREEN));
+                            ui.label(RichText::new(tr!("New in the source since the migration:", "Neu in der Quelle seit der Migration:")).color(theme::LIGHT_GREEN));
                             for n in news {
                                 ui.label(RichText::new(format!("  {n}")).color(theme::LIGHT_GREEN));
                             }
-                            ui.label(RichText::new("Doppelklick: das Neue migrieren").strong().color(theme::LIGHT_GREEN));
+                            ui.label(RichText::new(tr!("Double click: migrate the news", "Doppelklick: das Neue migrieren")).strong().color(theme::LIGHT_GREEN));
                         }
                         match &placement {
                             Some(_) => {
-                                let role = if main { "Haupttisch" } else { "Nebentisch" };
-                                ui.label(RichText::new(format!("Migriert nach „{folder}“ ({role}):")).color(theme::GRAY));
+                                let role = if main { tr!("main table", "Haupttisch") } else { tr!("side table", "Nebentisch") };
+                                ui.label(RichText::new(trf!("Migrated to \"{folder}\" ({role}):", "Migriert nach „{folder}“ ({role}):")).color(theme::GRAY));
                             }
                             None => {
-                                ui.label(RichText::new(format!("Wird kopiert nach „{folder}“:")).color(theme::GRAY));
+                                ui.label(RichText::new(trf!("Is copied to \"{folder}\":", "Wird kopiert nach „{folder}“:")).color(theme::GRAY));
                             }
                         }
                         for (kind, item) in &plan.items {
@@ -1236,7 +1314,7 @@ impl App {
                                 plan::Kind::AltSound | plan::Kind::AltColor => theme::YELLOW,
                                 plan::Kind::Pup => theme::PINK,
                             };
-                            let folder_mark = if kind.is_folder() { "\\  (Ordner)" } else { "" };
+                            let folder_mark = if kind.is_folder() { trf!("{}  (folder)", "{}  (Ordner)", std::path::MAIN_SEPARATOR) } else { String::new() };
                             ui.label(RichText::new(format!("  {}{folder_mark}", item.rel.display())).color(color));
                         }
                         for m in &plan.missing {
@@ -1348,13 +1426,13 @@ impl App {
         let texts = plan::describe(&abs, &changed);
         let table = t.stem.clone();
         if changed.is_empty() {
-            self.msg(theme::GRAY, format!("{table}: nichts Neues in der Quelle"));
+            self.msg(theme::GRAY, trf!("{table}: nothing new in the source", "{table}: nichts Neues in der Quelle"));
             self.updates_dirty = true;
             return;
         }
         // only the changed files, also of folders (a PuP pack is not copied again as a whole)
         let files = changed.iter().filter_map(|c| c.dst.strip_prefix(&folder).ok().map(|rel| (c.src.clone(), rel.to_path_buf()))).collect();
-        self.msg(theme::LIGHT_GREEN, format!("Aktualisiere {table}:"));
+        self.msg(theme::LIGHT_GREEN, trf!("Updating {table}:", "Aktualisiere {table}:"));
         for text in &texts {
             self.msg(theme::LIGHT_GREEN, format!("     {text}"));
         }
@@ -1373,7 +1451,7 @@ impl App {
         let can_delete = self.outstanding == 0 && self.pending.is_empty() && self.deleting.is_none();
         theme::card(ui, theme::ORANGE, |ui| {
             ui.horizontal(|ui| {
-                theme::heading(ui, "Ziel-Folder", theme::ORANGE);
+                theme::heading(ui, tr!("Target folders", "Ziel-Folder"), theme::ORANGE);
                 let n = self.target_data.as_ref().map_or(0, |t| t.folders.len());
                 ui.label(RichText::new(format!("{n}")).color(theme::GRAY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1396,21 +1474,21 @@ impl App {
                 (Color32::from_rgb(0x0b, 0x1d, 0x15), egui::Stroke::new(1.0, theme::BUTTON.gamma_multiply(0.6)))
             };
             painter.rect(rect, 10.0, fill, stroke, egui::StrokeKind::Inside);
-            painter.text(rect.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, "+  Neuer Folder", egui::FontId::proportional(18.0), if target_ok { theme::BUTTON } else { theme::GRAY });
+            painter.text(rect.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, tr!("+  New folder", "+  Neuer Folder"), egui::FontId::proportional(18.0), if target_ok { theme::BUTTON } else { theme::GRAY });
             let one = dragging.as_ref().filter(|d| d.len() == 1).and_then(|d| self.sources.get(d[0]));
             let many = dragging.as_ref().map_or(0, |d| d.len());
             let sub = match (target_ok, one) {
-                (false, _) => "zuerst einen Target-Table-Folder wählen".to_string(),
-                (true, None) if hover && many > 1 => format!("{many} Tische – jeder bekommt einen eigenen Folder"),
+                (false, _) => tr!("first choose a Target-Table-Folder", "zuerst einen Target-Table-Folder wählen").to_string(),
+                (true, None) if hover && many > 1 => trf!("{many} tables – each gets a folder of its own", "{many} Tische – jeder bekommt einen eigenen Folder"),
                 (true, Some(t)) if hover => {
                     let name = scan::folder_name(&t.stem);
                     if Path::new(self.target.trim()).join(&name).exists() {
-                        format!("„{name}“ gibt es schon – der Tisch wird hineinkopiert")
+                        trf!("\"{name}\" exists already – the table is copied into it", "„{name}“ gibt es schon – der Tisch wird hineinkopiert")
                     } else {
-                        format!("erzeugt „{name}“")
+                        trf!("creates \"{name}\"", "erzeugt „{name}“")
                     }
                 }
-                (true, _) => "Quell-Tisch hierher ziehen".to_string(),
+                (true, _) => tr!("drag a source table here", "Quell-Tisch hierher ziehen").to_string(),
             };
             painter.text(rect.center() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(12.0), theme::GRAY);
             if target_ok {
@@ -1424,7 +1502,7 @@ impl App {
                 if self.target_scanning {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("lese Ziel-Folder ...").color(theme::YELLOW));
+                        ui.label(RichText::new(tr!("reading target folders ...", "lese Ziel-Folder ...")).color(theme::YELLOW));
                     });
                 }
                 return;
@@ -1465,7 +1543,7 @@ impl App {
                     match ti {
                         None => {
                             let (count, count_color) = match f.tables.len() {
-                                0 => ("leer".to_string(), theme::ORANGE),
+                                0 => (tr!("empty", "leer").to_string(), theme::ORANGE),
                                 1 => ("1 VPX".to_string(), theme::GRAY),
                                 n => (format!("{n} VPX"), theme::YELLOW),
                             };
@@ -1483,14 +1561,14 @@ impl App {
                                 select = Some(f.path.clone());
                             }
                             resp.context_menu(|ui| {
-                                let tip = if can_delete { "verschiebt den Folder mit allen Dateien in den Papierkorb" } else { "nicht während kopiert oder gelöscht wird" };
-                                if ui.add_enabled(can_delete, egui::Button::new(RichText::new("🗑  Folder löschen ...").color(theme::RED))).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                                let tip = if can_delete { tr!("moves the folder with all its files to the recycle bin", "verschiebt den Folder mit allen Dateien in den Papierkorb") } else { tr!("not while copying or deleting", "nicht während kopiert oder gelöscht wird") };
+                                if ui.add_enabled(can_delete, egui::Button::new(RichText::new(tr!("🗑  Delete folder ...", "🗑  Folder löschen ...")).color(theme::RED))).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
                                     ask_delete = Some(f.path.clone());
                                     ui.close();
                                 }
                             });
                             if dragging.is_none() {
-                                resp.on_hover_text(RichText::new(format!("{}\nKlick: auswählen · Pfeil oder Doppelklick: aufklappen · Rechtsklick: löschen", f.path.display())).color(theme::GRAY));
+                                resp.on_hover_text(RichText::new(trf!("{}\nClick: select · arrow or double click: open · right click: delete", "{}\nKlick: auswählen · Pfeil oder Doppelklick: aufklappen · Rechtsklick: löschen", f.path.display())).color(theme::GRAY));
                             }
                         }
                         Some(ti) => {
@@ -1498,7 +1576,7 @@ impl App {
                             painter.text(egui::pos2(rect.left() + 26.0, y), egui::Align2::LEFT_CENTER, "▸", font.clone(), theme::GREEN);
                             let mut right = rect.right() - 6.0;
                             if f.tables.len() > 1 && self.is_main(&f.path, &table.to_lowercase()) {
-                                let r = painter.text(egui::pos2(right, y), egui::Align2::RIGHT_CENTER, "Haupttisch", small.clone(), theme::YELLOW);
+                                let r = painter.text(egui::pos2(right, y), egui::Align2::RIGHT_CENTER, tr!("main table", "Haupttisch"), small.clone(), theme::YELLOW);
                                 right = r.left() - 8.0;
                             }
                             let clip = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y));
@@ -1507,7 +1585,7 @@ impl App {
                                 launch = Some(f.path.join(table));
                             }
                             if dragging.is_none() {
-                                resp.on_hover_text("Doppelklick: mit VPX starten");
+                                resp.on_hover_text(tr!("Double click: start with VPX", "Doppelklick: mit VPX starten"));
                             }
                         }
                     }
@@ -1579,7 +1657,7 @@ impl App {
     fn launch(&mut self, table: &Path) {
         let exe = PathBuf::from(self.vpx_exe.trim());
         if !exe.is_file() {
-            self.msg(theme::RED, "Zum Starten zuerst den Pfad zum VPX Exe eintragen.");
+            self.msg(theme::RED, tr!("To start a table, first set the path of the VPX exe.", "Zum Starten zuerst den Pfad zum VPX Exe eintragen."));
             return;
         }
         let mut cmd = std::process::Command::new(&exe);
@@ -1588,7 +1666,7 @@ impl App {
             cmd.current_dir(dir);
         }
         match cmd.spawn() {
-            Ok(_) => self.msg(theme::CYAN, format!("▶ Starte {}", table.display())),
+            Ok(_) => self.msg(theme::CYAN, trf!("▶ Starting {}", "▶ Starte {}", table.display())),
             Err(e) => self.msg(theme::RED, format!("✖ {}: {e}", exe.display())),
         }
     }
@@ -1597,12 +1675,12 @@ impl App {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if let Some(b) = &self.busy {
-                if theme::action_button(ui, true, "Abbrechen") {
+                if theme::action_button(ui, true, tr!("Cancel", "Abbrechen")) {
                     self.cancel.store(true, Ordering::Relaxed);
                 }
                 let waiting = self.outstanding.saturating_sub(1);
                 if waiting > 0 {
-                    ui.label(RichText::new(format!("+{waiting} warten")).color(theme::YELLOW));
+                    ui.label(RichText::new(trf!("+{waiting} waiting", "+{waiting} warten")).color(theme::YELLOW));
                 }
                 let fraction = if b.total > 0 { b.done as f32 / b.total as f32 } else { 0.0 };
                 let text = format!("{}   {}   {} / {}", b.table, b.file, size(b.done), size(b.total));
@@ -1610,8 +1688,8 @@ impl App {
             } else if self.outstanding > 0 {
                 ui.spinner();
             } else {
-                ui.label(RichText::new("Bereit").color(theme::GRAY));
-                if !self.log.is_empty() && theme::button(ui, true, "Protokoll leeren") {
+                ui.label(RichText::new(tr!("Ready", "Bereit")).color(theme::GRAY));
+                if !self.log.is_empty() && theme::button(ui, true, tr!("Clear log", "Protokoll leeren")) {
                     self.log.clear();
                 }
             }
@@ -1632,7 +1710,7 @@ impl App {
                 Some(t) => t.stem.clone(),
                 None => return,
             },
-            many => format!("{} Tische", many.len()),
+            many => trf!("{} tables", "{} Tische", many.len()),
         };
         let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -1661,8 +1739,9 @@ fn pick(kind: Kind, current: &str) -> Option<String> {
     }
     let picked = match kind {
         Kind::Folder => dialog.pick_folder(),
-        Kind::Exe => dialog.add_filter("Programm", &["exe"]).pick_file(),
-        Kind::Database => dialog.add_filter("Popper-Datenbank", &["db"]).add_filter("Alle Dateien", &["*"]).pick_file(),
+        Kind::Exe if cfg!(windows) => dialog.add_filter(tr!("Program", "Programm"), &["exe"]).pick_file(),
+        Kind::Exe => dialog.pick_file(),
+        Kind::Database => dialog.add_filter(tr!("Popper database", "Popper-Datenbank"), &["db"]).add_filter(tr!("All files", "Alle Dateien"), &["*"]).pick_file(),
     };
     picked.map(|p| p.display().to_string())
 }
@@ -1860,7 +1939,7 @@ mod tests {
         let ch = plan::changed(&abs);
         assert_eq!(ch.len(), 2);
         assert!(ch.iter().any(|c| c.missing && c.dst.ends_with("pupvideos/DrDudePack/videos/new.mp4")));
-        assert!(plan::describe(&abs, &ch).contains(&"pupvideos\\DrDudePack: 1 Datei(en) – 1 noch nicht migriert".to_string()));
+        assert!(plan::describe(&abs, &ch).contains(&format!("pupvideos{}DrDudePack: 1 Datei(en) – 1 noch nicht migriert", std::path::MAIN_SEPARATOR)));
 
         // again without overwrite: only the new PuP file is copied, the rest is skipped
         tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();

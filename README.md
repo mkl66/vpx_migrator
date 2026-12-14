@@ -1,0 +1,139 @@
+# VPX Migrator
+
+<img src="assets/logo.png" alt="Logo" width="160">
+
+[Deutsch](README.de.md)
+
+Brings a Visual Pinball X 10.8 table collection, where all tables lie in one folder and are organized with
+PinUP Popper, into the **VPX 10.9 layout with one folder per table**. Along with each table, the program copies
+its backglass, `.ini`, `.info`, ROM, NVRAM, AltSound, AltColor/Serum, PuP pack and frontend media. Each file gets
+the name and place that VPX 10.9 expects.
+
+The source is only read. The migrator copies, and it never moves or changes anything in the old collection.
+
+## Download and start
+
+Download the zip for your system from the [Releases](../../releases) page, unpack it and start the program:
+
+- **Windows:** `vpx_migrator.exe`. No installation is needed. The program is not signed, so Windows SmartScreen
+  may warn at the first start ("More info" → "Run anyway").
+- **Linux:** `vpx_migrator`. If needed, make it executable first with `chmod +x vpx_migrator`.
+
+The language is chosen at the **top right** (English / Deutsch). The first start uses the language of the system.
+
+## The window
+
+### 1. Configuration (top)
+
+| Field | What to enter |
+|---|---|
+| **Source-Table-Folder** | The folder of the old collection, with all `.vpx` files (e.g. `…\Visual Pinball\Tables`) |
+| **Target-Table-Folder** | The new tables folder of VPX 10.9; each table gets a subfolder here |
+| **VPX Exe** | VPinballX of VPX 10.9, used to start tables by double click |
+| **PinUP Popper database** | `PUPDatabase.db`. It holds the display names, ROM names and media names of the tables |
+| **PinUP Popper media** | The Popper media folder with `Wheel`, `PlayField`, `BackGlass`, … (e.g. `PinUPSystem\POPMedia\Visual Pinball X`) |
+| **PinMAME folder** | The folder with `roms`, `nvram`, `altsound`, `altcolor`. Leave it empty to use `VPinMAME` beside the VPX exe |
+| **PuP videos** | Popper's `PUPVideos` folder with the PuP packs |
+
+Each field shows on its right whether it is usable, e.g. "✔ 812 tables" or "✖ folder not found". All entries and
+switches are saved: on Windows in `%APPDATA%\vpx_migrator`, on Linux in `~/.config/vpx_migrator`.
+
+### 2. What is migrated (switches)
+
+- **Table files:** `.ini`, `.info`, backglass (`.directb2s`), script (`.vbs`), and other files with the name of the table.
+- **PinMAME:** ROM, NVRAM (high scores), AltSound, AltColor.
+- **Media:** wheel, playfield video, backglass video, DMD video, topper, audio, launch audio, loading video.
+- **PuP:** the PuP pack of the table.
+
+The table (`.vpx`) itself is always copied.
+
+### 3. Source tables (left)
+
+Each row is a table of the source folder. On the right of a row you see:
+
+- the ROM, red if it is missing in the PinMAME folder;
+- **PuP**, **AC**, **AS**: a PuP pack, AltColor or AltSound was found;
+- the files beside the table (`directb2s info ini …`);
+- the number of media files and the size.
+
+The colors of the table name:
+
+- **✔ green:** migrated already.
+- **light green:** migrated, but the source has something new (a newer or a missing file).
+- **white:** not migrated yet.
+
+**Hovering** over a table shows its wheel (80×80), the Popper name and ROM, and the list of files that are or will
+be copied, with their names in the target. Anything missing is listed in red (e.g. "ROM … not found").
+
+**Selecting tables:**
+- Click selects one table.
+- **Ctrl+click** adds a table to the selection or removes it; **Shift+click** selects a range.
+- Pressing the mouse and **dragging up or down** draws a selection over several rows.
+- **Ctrl+A** selects all shown tables, **Esc** clears the selection.
+- The **filter** field shows only the tables whose name contains the text.
+
+### 4. Migrating
+
+**Drag sideways** from a table (or from the selection) to the right:
+
+- onto **"+ New folder"**: each table gets a folder of its own, named after the table;
+- onto an **existing folder**: all dragged tables are copied into that folder.
+
+The same works with the buttons above the list: **"→ New folder"** and **"→ Folder"**. For "→ Folder", first click
+a folder in the right list.
+
+**Several tables in one folder** (e.g. the variants of a table):
+- The first table that goes into a folder is its **main table**. Its backglass, `.info` and media are named after
+  the folder.
+- Each further table gets these files named after its own table file. VPX 10.9 looks for the files of a table
+  first by the name of the table file, then by the name of the folder.
+- The program remembers which table is in which folder. So an update always copies the files of the right table.
+
+If files are already in the target, a dialog asks: **Overwrite**, **Copy only missing** or **Cancel**. When several
+tables are moved at once, the answer can apply to all of them.
+
+### 5. Updating
+
+When something is new in the source after the migration, the table turns **light green**. Its tooltip lists what
+is new. A **double click** on the table, or the button **"Migrate news (n)"**, copies only the new and changed files.
+
+### 6. Target folders (right)
+
+- **Click** selects a folder. The **arrow** or a **double click** opens it and shows its tables. In a folder with
+  several tables, the main table is marked.
+- **Double click on a table** in an opened folder starts it with VPX.
+- **Right click → "Delete folder …"** moves the folder with everything in it to the recycle bin (trash). Its
+  tables are then no longer marked as migrated in the source. On a drive without a recycle bin (e.g. a network
+  drive), the system deletes for good.
+- **↻** reads the target folder again.
+
+### 7. Status line and log (bottom)
+
+While copying, you see the progress and a **Cancel** button. A cancelled table leaves no half-copied files behind.
+The log lists every step: what was copied, skipped or missing.
+
+## The layout in the target
+
+```text
+Table Name (Manufacturer Year)/
+    Table Name (Manufacturer Year).vpx        the table (keeps its file name)
+    <table file>.ini / .vbs                   named after the table file
+    <folder>.directb2s / .info                named after the folder (main table)
+    pinmame/roms/<rom>.zip
+    pinmame/nvram/<rom>.nv
+    pinmame/altcolor/<rom>/                   PinMAME colorization (pin2dmd .pal/.vni/.pac)
+    serum/<rom>/                              Serum colorization (.cRZ/.cROM/.cROMc)
+    altsound/<rom>/
+    pupvideos/<pack>/                         PuP pack
+    medias/(Wheel) <folder>.png               frontend media "(Type) name.ext"
+```
+
+## Building
+
+Rust (stable) is needed:
+
+```
+cargo build --release
+```
+
+The program is then in `target/release/`. `cargo test --release` runs the tests.
