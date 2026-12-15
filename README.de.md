@@ -103,6 +103,9 @@ Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün**. Se
 
 ### 6. Ziel-Folder (rechts)
 
+- **Bleibt die Maus** auf einem Folder stehen, öffnet sich ein Flyover mit seiner Struktur: die Unterordner und
+  Dateien mit ihren Größen sowie Zahl und Gesamtgröße aller Dateien. Große Ordner, etwa die Videos eines PuP-Packs,
+  werden zusammengefasst.
 - **Klick** wählt einen Folder. Der **Pfeil** oder ein **Doppelklick** klappt ihn auf und zeigt seine Tische. In
   einem Folder mit mehreren Tischen ist der Haupttisch markiert.
 - **Doppelklick auf einen Tisch** in einem aufgeklappten Folder startet ihn mit VPX.

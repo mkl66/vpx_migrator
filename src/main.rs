@@ -17,6 +17,7 @@ mod plan;
 mod scan;
 mod script;
 mod theme;
+mod tree;
 
 use eframe::egui::{self, Color32, Id, RichText, Sense, Vec2};
 use scan::{MEDIA, MediaIndex, PinMame, PopperGame, PupIndex, SourceTable, Target, TargetFolder};
@@ -51,6 +52,8 @@ enum ScanMsg {
     Updates(u64, HashMap<String, Vec<String>>),
     /// A target folder moved to the recycle bin (or why not)
     Deleted(PathBuf, Result<(), String>),
+    /// The structure of a target folder, for its flyover
+    Tree(PathBuf, tree::Node),
 }
 
 /// A background reading of something a path of the configuration points to
@@ -181,6 +184,8 @@ struct App {
     look: theme::Look,
     /// The wheels shown in the tooltips of the source tables (none: no picture)
     wheels: std::cell::RefCell<HashMap<PathBuf, Option<egui::TextureHandle>>>,
+    /// The structures of target folders for their flyovers (none: being read)
+    trees: std::cell::RefCell<HashMap<PathBuf, Option<tree::Node>>>,
     /// The selected target folder
     sel_folder: Option<PathBuf>,
     /// The target folder the user wants to delete (the question is shown)
@@ -238,8 +243,10 @@ fn size(bytes: u64) -> String {
         format!("{:.2} GB", b / 1073741824.0)
     } else if b >= 1048576.0 {
         format!("{:.1} MB", b / 1048576.0)
-    } else {
+    } else if b >= 1024.0 || bytes == 0 {
         format!("{:.0} KB", b / 1024.0)
+    } else {
+        format!("{bytes} B")
     };
     text.replace('.', ",")
 }
@@ -299,6 +306,7 @@ impl App {
             lang: lang::Lang::system(),
             look: theme::Look::Dark,
             wheels: Default::default(),
+            trees: Default::default(),
             delete_ask: None,
             deleting: None,
             expanded: Default::default(),
@@ -387,6 +395,7 @@ impl App {
     }
 
     fn scan_target(&mut self) {
+        self.trees.borrow_mut().clear();
         self.target_gen += 1;
         self.target_scanning = true;
         let (generation, dir, tx) = (self.target_gen, PathBuf::from(self.target.trim()), self.scan_tx.clone());
@@ -525,6 +534,9 @@ impl App {
                     }
                     self.updates_dirty = true;
                 }
+                ScanMsg::Tree(folder, node) => {
+                    self.trees.borrow_mut().insert(folder, Some(node));
+                }
                 ScanMsg::Deleted(folder, r) => {
                     self.deleting = None;
                     match r {
@@ -587,6 +599,8 @@ impl App {
     }
 
     fn finish_job(&mut self) {
+        // the copied files change the structure of the folders
+        self.trees.borrow_mut().clear();
         self.busy = None;
         self.outstanding = self.outstanding.saturating_sub(1);
         self.prune_links();
@@ -668,6 +682,73 @@ impl App {
                 Some(ctx.load_texture(format!("wheel:{}", path.display()), image, egui::TextureOptions::LINEAR))
             })
             .clone()
+    }
+
+    /// The flyover of a target folder: its structure with the files and their sizes
+    fn folder_flyover(&self, ui: &mut egui::Ui, folder: &Path) {
+        ui.set_max_width(620.0);
+        ui.label(RichText::new(folder.display().to_string()).strong().color(theme::strong()));
+        let known = self.trees.borrow().get(folder).map(|t| t.is_some());
+        match known {
+            None => {
+                // read in the background; the flyover shows it when it is there
+                self.trees.borrow_mut().insert(folder.to_path_buf(), None);
+                let (tx, ctx, path) = (self.scan_tx.clone(), ui.ctx().clone(), folder.to_path_buf());
+                std::thread::spawn(move || {
+                    let node = tree::read(&path);
+                    let _ = tx.send(ScanMsg::Tree(path, node));
+                    ctx.request_repaint();
+                });
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(tr!("reading ...", "lese ...")).color(theme::yellow()));
+                });
+            }
+            Some(false) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(tr!("reading ...", "lese ...")).color(theme::yellow()));
+                });
+            }
+            Some(true) => {
+                let trees = self.trees.borrow();
+                let Some(Some(root)) = trees.get(folder) else { return };
+                ui.label(RichText::new(format!("{} · {}", tree::files_text(root.files), size(root.size))).color(theme::gray()));
+                ui.add_space(4.0);
+                let lines = tree::lines(root, 14, 3, size);
+                if lines.is_empty() {
+                    ui.label(RichText::new(tr!("the folder is empty", "der Folder ist leer")).color(theme::orange()));
+                }
+                egui::Grid::new(("flyover", folder)).num_columns(2).spacing([24.0, 1.0]).show(ui, |ui| {
+                    for l in &lines {
+                        let color = if l.table {
+                            theme::strong()
+                        } else {
+                            match l.top.to_lowercase().as_str() {
+                                "" => theme::teal(),
+                                "medias" => theme::orange(),
+                                "pinmame" => theme::cyan(),
+                                "altsound" | "altcolor" | "serum" => theme::yellow(),
+                                "pupvideos" => theme::pink(),
+                                _ => theme::text(),
+                            }
+                        };
+                        let indent = "    ".repeat(l.depth);
+                        let mut text = RichText::new(format!("{indent}{}", l.text)).color(color);
+                        if l.dir || l.table {
+                            text = text.strong();
+                        }
+                        ui.label(text);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(&l.size).color(theme::gray()));
+                        });
+                        ui.end_row();
+                    }
+                });
+            }
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(tr!("Click: select · arrow or double click: open · right click: delete", "Klick: auswählen · Pfeil oder Doppelklick: aufklappen · Rechtsklick: löschen")).small().color(theme::gray()));
     }
 
     // ---------- deleting a target folder ----------
@@ -1597,7 +1678,7 @@ impl App {
                                 }
                             });
                             if dragging.is_none() {
-                                resp.on_hover_text(RichText::new(trf!("{}\nClick: select · arrow or double click: open · right click: delete", "{}\nKlick: auswählen · Pfeil oder Doppelklick: aufklappen · Rechtsklick: löschen", f.path.display())).color(theme::gray()));
+                                resp.on_hover_ui(|ui| self.folder_flyover(ui, &f.path));
                             }
                         }
                         Some(ti) => {

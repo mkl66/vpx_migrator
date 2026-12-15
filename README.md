@@ -100,6 +100,8 @@ is new. A **double click** on the table, or the button **"Migrate news (n)"**, c
 
 ### 6. Target folders (right)
 
+- **Resting the mouse** on a folder opens a flyover with its structure: the subfolders and files with their sizes,
+  and the number and total size of all files. Large folders, such as the videos of a PuP pack, are summed up.
 - **Click** selects a folder. The **arrow** or a **double click** opens it and shows its tables. In a folder with
   several tables, the main table is marked.
 - **Double click on a table** in an opened folder starts it with VPX.
