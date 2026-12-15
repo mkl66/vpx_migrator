@@ -4,10 +4,10 @@
 
 [Deutsch](README.de.md)
 
-Brings a Visual Pinball X 10.8 table collection, where all tables lie in one folder and are organized with
-PinUP Popper, into the **VPX 10.9 layout with one folder per table**. Along with each table, the program copies
-its backglass, `.ini`, `.info`, ROM, NVRAM, AltSound, AltColor/Serum, PuP pack and frontend media. Each file gets
-the name and place that VPX 10.9 expects.
+VPX Migrator converts a Visual Pinball X 10.8 table collection managed with PinUP Popper, with all tables in a
+single folder, to the **VPX 10.9 layout, where every table has its own folder**. For each table, it copies
+everything that belongs to it: the backglass, `.ini` and `.info` files, the ROM and NVRAM, AltSound, AltColor/Serum,
+the PuP pack and the frontend media. Each file is renamed and placed where VPX 10.9 expects to find it.
 
 The source is only read. The migrator copies, and it never moves or changes anything in the old collection.
 
