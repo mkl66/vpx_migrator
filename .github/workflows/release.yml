@@ -1,6 +1,7 @@
 # Builds a release of the VPX Migrator for Windows and Linux, only for a version tag "v<version>"
 # (the version of Cargo.toml). Each build is packed as a zip with the program and the readmes
 # (English and German), directly in the zip without a folder, and attached to the release. Pushes to master build nothing.
+# No tests here: they are run locally (cargo test --release) before a release is tagged.
 #
 # A release: push the tag as an annotated tag; its message becomes the text of the release.
 #     git tag -a v0.6.0 -m "..."   then   git push origin v0.6.0
@@ -38,9 +39,6 @@ jobs:
       - name: Read the version
         shell: bash
         run: echo "VERSION=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_ENV"
-
-      - name: Tests
-        run: cargo test --release --locked
 
       - name: Build
         run: cargo build --release --locked
