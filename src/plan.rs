@@ -12,6 +12,8 @@
 //!     serum/<rom>/                              Serum colorization (.cRZ/.cROM/.cROMc)
 //!     altsound/<rom>/
 //!     pupvideos/<pack>/                         PuP pack
+//!     <name>.UltraDMD/, <name>DMD/ ...          pictures, videos and fonts of FlexDMD / UltraDMD
+//!     music/<as in the script>/...               music the script plays with PlayMusic
 //!     medias/(Wheel) <folder>.png               frontend media "(Type) name.ext"
 //! ```
 //!
@@ -37,13 +39,17 @@ pub struct Options {
     pub altsound: bool,
     pub altcolor: bool,
     pub pup: bool,
+    /// The folders of FlexDMD / UltraDMD beside the table
+    pub flex: bool,
+    /// The music the script plays with PlayMusic
+    pub music: bool,
     /// One switch per entry of scan::MEDIA
     pub media: [bool; MEDIA.len()],
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { ini: true, info: true, b2s: true, vbs: true, other: true, rom: true, nvram: false, altsound: true, altcolor: true, pup: true, media: MEDIA.map(|m| m.3) }
+        Self { ini: true, info: true, b2s: true, vbs: true, other: true, rom: true, nvram: false, altsound: true, altcolor: true, pup: true, flex: true, music: true, media: MEDIA.map(|m| m.3) }
     }
 }
 
@@ -61,6 +67,8 @@ impl Options {
             ("opt_altsound", &mut self.altsound),
             ("opt_altcolor", &mut self.altcolor),
             ("opt_pup", &mut self.pup),
+            ("opt_flexdmd", &mut self.flex),
+            ("opt_music", &mut self.music),
         ];
         const KEYS: [&str; MEDIA.len()] = ["media_wheel", "media_playfield", "media_backglass", "media_dmd", "media_topper", "media_audio", "media_audiolaunch", "media_loading"];
         for (k, v) in KEYS.into_iter().zip(self.media.iter_mut()) {
@@ -86,12 +94,15 @@ pub enum Kind {
     AltSound,
     AltColor,
     Pup,
+    Flex,
+    Music,
+    MusicFile,
 }
 
 impl Kind {
     /// A whole folder is copied
     pub fn is_folder(self) -> bool {
-        matches!(self, Kind::AltSound | Kind::AltColor | Kind::Pup)
+        matches!(self, Kind::AltSound | Kind::AltColor | Kind::Pup | Kind::Flex | Kind::Music)
     }
 }
 
@@ -245,6 +256,29 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
             },
             None if !named.is_empty() => missing.push(tr!("PuP: PuP videos folder missing", "PuP: PuP-Videos-Ordner fehlt").into()),
             None => {}
+        }
+    }
+
+    // the script finds its FlexDMD / UltraDMD folder beside the table file: it keeps its name
+    if let Some(s) = script.filter(|_| o.flex) {
+        let found: Vec<&PathBuf> = s.folders.iter().filter_map(|f| t.folders.get(f)).collect();
+        if let Some(f) = s.folders.iter().find(|f| f.ends_with(".ultradmd") || f.ends_with(".flexdmd")).filter(|_| found.is_empty()) {
+            missing.push(trf!("FlexDMD folder {f} not found", "FlexDMD-Ordner {f} nicht gefunden"));
+        }
+        for dir in found {
+            add(Kind::Flex, dir.clone(), file_name(dir));
+        }
+    }
+    // PlayMusic "Kiss/1.mp3" looks in the folder music beside the table. Folders are copied whole:
+    // the titles are often put together while playing
+    if let Some(s) = script.filter(|_| o.music) {
+        let mut found = false;
+        for (path, is_dir) in s.music.iter().filter_map(|m| t.music.get(m)) {
+            add(if *is_dir { Kind::Music } else { Kind::MusicFile }, path.clone(), PathBuf::from("music").join(file_name(path)));
+            found = true;
+        }
+        if let Some(m) = s.plays.as_ref().filter(|_| !found) {
+            missing.push(trf!("music {m} not found", "Musik {m} nicht gefunden"));
         }
     }
 

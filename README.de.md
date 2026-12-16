@@ -46,6 +46,8 @@ Eingaben und Schalter werden gespeichert: unter Windows in `%APPDATA%\vpx_migrat
 - **PinMAME:** ROM, NVRAM (Highscores), AltSound, AltColor.
 - **Medien:** Wheel, Playfield-Video, Backglass-Video, DMD-Video, Topper, Audio, Launch-Audio, Loading-Video.
 - **PuP:** der PuP-Pack des Tisches.
+- **DMD:** der Ordner mit den Bildern, Videos und Schriften von **FlexDMD / UltraDMD** (siehe unten).
+- **Musik:** die Musik, die das Script mit `PlayMusic` spielt (siehe unten).
 
 Der Tisch (`.vpx`) selbst wird immer kopiert.
 
@@ -54,6 +56,8 @@ Der Tisch (`.vpx`) selbst wird immer kopiert.
 Jede Zeile ist ein Tisch des Quellordners. Rechts in der Zeile stehen:
 
 - die ROM, rot, wenn sie im PinMAME-Ordner fehlt; bei einem Alias steht die ROM dabei, für die er steht (`alias → rom`);
+- **♪**: Musik wurde gefunden;
+- **Flex**: ein FlexDMD-/UltraDMD-Ordner wurde gefunden;
 - **PuP**, **AC**, **AS**: ein PuP-Pack, AltColor oder AltSound wurde gefunden;
 - die Dateien neben dem Tisch (`directb2s info ini …`);
 - die Zahl der Mediendateien und die Größe.
@@ -127,6 +131,28 @@ AltSound, AltColor und PuP-Pack unter dem echten ROM-Namen (danach unter dem Ali
 Namen kopiert, z. B. `pinmame/roms/afm_113b.zip` für den Alias `afm_113`. Das Protokoll nennt den Alias: Die
 `VPMAlias.txt` der VPX-10.9-Installation braucht dieselbe Zeile.
 
+## FlexDMD und UltraDMD
+
+Viele Original-Tische zeichnen ihr DMD mit FlexDMD oder UltraDMD. Die Bilder, Videos und Schriften dafür liegen in
+einem Ordner neben den Tischen, z. B. `acdc.UltraDMD`, `Fallout.FlexDMD` oder `BloodMachinesDMD`. Der Migrator liest aus
+dem Script eines Tisches, welchen Ordner er benutzt; auf den Namen des Ordners kommt es also nicht an. Der Ordner wird
+unter seinem Namen in den Folder des Tisches kopiert, wo das Script ihn sucht. Nennt das Script einen solchen Ordner,
+der nicht da ist, steht das im Tooltip.
+
+Ordner, die kein Script nennt, werden nicht kopiert, ebenso wenig die Ordner `user` und `cache`.
+
+## Musik
+
+Tische spielen Musik mit `PlayMusic "Aerosmith/0.mp3"` aus dem Ordner `music`, den sich alle Tische teilen. VPX 10.9 sucht
+sie zuerst im Ordner `music` neben dem Tisch. Der Migrator liest aus dem Script, welche Musik ein Tisch spielt, und
+kopiert nur diese, nach `music/` im Folder des Tisches. Ein Unterordner wird ganz kopiert, weil die Titel oft erst beim
+Spielen zusammengesetzt werden; Dateien direkt in `music` kommen einzeln mit.
+
+Gesucht wird im Ordner `music` im Source-Table-Folder, dann in den zwei Ordnern darüber (der Ordner `Music` der
+VPX-Installation) und zuletzt in den `music`-Ordnern neben dem Source-Table-Folder, wie in Sammlungen, die in `Original`,
+`EM`, `SS` … sortiert sind. Spielt ein Script Musik, die nicht da ist, steht das im Tooltip. Musik, die mehrere Tische
+benutzen, wird für jeden von ihnen kopiert.
+
 ## Das Layout im Ziel
 
 ```text
@@ -140,6 +166,8 @@ Tischname (Hersteller Jahr)/
     serum/<rom>/                              Serum-Colorization (.cRZ/.cROM/.cROMc)
     altsound/<rom>/
     pupvideos/<pack>/                         PuP-Pack
+    <Name>.UltraDMD/, <Name>DMD/ …            Bilder, Videos und Schriften von FlexDMD / UltraDMD
+    music/<Name>/ …                           Musik des Tisches
     medias/(Wheel) <Folder>.png               Frontend-Medien „(Typ) Name.ext“
 ```
 

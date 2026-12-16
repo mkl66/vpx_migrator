@@ -13,7 +13,35 @@ pub struct SourceTable {
     pub companions: Vec<PathBuf>,
     /// Size of all its files in bytes
     pub size: u64,
+    /// The subfolders of the source folder: name (lower case) -> path; the same for all tables
+    pub folders: std::sync::Arc<HashMap<String, PathBuf>>,
+    /// What is in the music folder: name (lower case) -> path, is a folder; the same for all tables
+    pub music: std::sync::Arc<HashMap<String, (PathBuf, bool)>>,
 }
+
+/// The folders and files in the music folders: beside the tables, then that of the VPX installation
+/// above them ("Music" beside "Tables"), at last those of the folders beside this one: collections
+/// sorted into Original, EM, SS ... often keep the music of all in one of them
+fn scan_music(tables: &Path) -> HashMap<String, (PathBuf, bool)> {
+    let mut found = HashMap::new();
+    let mut dirs: Vec<PathBuf> = tables.ancestors().take(3).map(Path::to_path_buf).collect();
+    let mut beside: Vec<PathBuf> = tables.parent().and_then(|p| std::fs::read_dir(p).ok()).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p != tables).collect();
+    beside.sort();
+    dirs.extend(beside);
+    for dir in dirs {
+        for entry in std::fs::read_dir(dir.join("music")).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name != "cache" {
+                found.entry(name).or_insert((entry.path(), meta.is_dir()));
+            }
+        }
+    }
+    found
+}
+
+/// Subfolders of a tables folder that belong to VPX or to all tables, not to one table's DMD
+const COMMON_FOLDERS: [&str; 10] = ["cache", "user", "music", "scripts", "tables", "pinmame", "vpinmame", "altsound", "altcolor", "pupvideos"];
 
 impl SourceTable {
     /// The extensions of the companions, e.g. "directb2s ini"
@@ -61,8 +89,16 @@ pub fn scan_source(dir: &Path) -> Result<Vec<SourceTable>, String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // all files, grouped by their name without extension
     let mut groups: HashMap<String, Vec<(PathBuf, u64)>> = HashMap::new();
+    let mut folders = HashMap::new();
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if !COMMON_FOLDERS.contains(&name.as_str()) {
+                folders.insert(name, entry.path());
+            }
+            continue;
+        }
         if !meta.is_file() {
             continue;
         }
@@ -70,6 +106,8 @@ pub fn scan_source(dir: &Path) -> Result<Vec<SourceTable>, String> {
         let Some(stem) = path.file_stem() else { continue };
         groups.entry(stem.to_string_lossy().to_lowercase()).or_default().push((path, meta.len()));
     }
+    let folders = std::sync::Arc::new(folders);
+    let music = std::sync::Arc::new(scan_music(dir));
     let mut tables = Vec::new();
     for files in groups.into_values() {
         let Some((vpx, _)) = files.iter().find(|(p, _)| is_vpx(p)) else { continue };
@@ -77,7 +115,7 @@ pub fn scan_source(dir: &Path) -> Result<Vec<SourceTable>, String> {
         let stem = vpx.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let size = files.iter().map(|(_, s)| s).sum();
         let companions = files.into_iter().map(|(p, _)| p).filter(|p| *p != vpx).collect();
-        tables.push(SourceTable { stem, vpx, companions, size });
+        tables.push(SourceTable { stem, vpx, companions, size, folders: folders.clone(), music: music.clone() });
     }
     tables.sort_by_cached_key(|t| sort_key(&t.stem));
     Ok(tables)

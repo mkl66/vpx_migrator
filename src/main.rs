@@ -730,6 +730,9 @@ impl App {
                                 "pinmame" => theme::cyan(),
                                 "altsound" | "altcolor" | "serum" => theme::yellow(),
                                 "pupvideos" => theme::pink(),
+                                "music" => theme::orange(),
+                                // the folders of FlexDMD / UltraDMD
+                                t if t.contains("dmd") || t.ends_with(".flex") => theme::green(),
                                 _ => theme::text(),
                             }
                         };
@@ -1178,6 +1181,12 @@ impl App {
                 ui.add_space(16.0);
                 ui.label(RichText::new("PuP:").strong().color(theme::yellow()));
                 ui.checkbox(&mut o.pup, tr!("PuP pack", "PuP-Pack"));
+                ui.add_space(16.0);
+                ui.label(RichText::new("DMD:").strong().color(theme::yellow()));
+                ui.checkbox(&mut o.flex, "FlexDMD / UltraDMD");
+                ui.add_space(16.0);
+                ui.label(RichText::new(tr!("Music:", "Musik:")).strong().color(theme::yellow()));
+                ui.checkbox(&mut o.music, "PlayMusic");
             });
         });
     }
@@ -1344,7 +1353,7 @@ impl App {
                         let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, comp, small.clone(), theme::teal());
                         x = r.left() - 12.0;
                     }
-                    for (kind, tag, tag_color) in [(plan::Kind::Pup, "PuP", theme::pink()), (plan::Kind::AltColor, "AC", theme::yellow()), (plan::Kind::AltSound, "AS", theme::yellow())] {
+                    for (kind, tag, tag_color) in [(plan::Kind::Music, "♪", theme::orange()), (plan::Kind::MusicFile, "♪", theme::orange()), (plan::Kind::Flex, "Flex", theme::green()), (plan::Kind::Pup, "PuP", theme::pink()), (plan::Kind::AltColor, "AC", theme::yellow()), (plan::Kind::AltSound, "AS", theme::yellow())] {
                         if plan.has(kind) {
                             let r = painter.text(egui::pos2(x, y), egui::Align2::RIGHT_CENTER, tag, small.clone(), tag_color);
                             x = r.left() - 8.0;
@@ -1423,6 +1432,8 @@ impl App {
                                 plan::Kind::Media => theme::orange(),
                                 plan::Kind::AltSound | plan::Kind::AltColor => theme::yellow(),
                                 plan::Kind::Pup => theme::pink(),
+                                plan::Kind::Flex => theme::green(),
+                                plan::Kind::Music | plan::Kind::MusicFile => theme::orange(),
                             };
                             let folder_mark = if kind.is_folder() { trf!("{}  (folder)", "{}  (Ordner)", std::path::MAIN_SEPARATOR) } else { String::new() };
                             ui.label(RichText::new(format!("  {}{folder_mark}", item.rel.display())).color(color));
@@ -1947,6 +1958,14 @@ mod tests {
         w(src.join("Dr. Dude (Bally 1990).txt"), b"txt");
         w(src.join("Other (X 2000).vpx"), b"vpx");
         w(src.join("readme.txt"), b"x");
+        for dir in ["DrDude.UltraDMD/sub", "OtherDMD", "music/Dudes", "music/Other"] {
+            std::fs::create_dir_all(src.join(dir)).unwrap();
+            w(src.join(dir).join("a.gif"), b"gif");
+        }
+        // in the folder beside the source, as collections with several categories have it
+        std::fs::create_dir_all(d.join("other/music")).unwrap();
+        w(d.join("other/music/One.mp3"), b"one");
+        w(src.join("music/Two.mp3"), b"two");
         w(d.join("vpx/VPinballX.exe"), b"exe");
         w(d.join("vpx/VPinMAME/roms/dd_p7.zip"), b"rom");
         w(d.join("vpx/VPinMAME/nvram/dd_p7.nv"), b"nv");
@@ -1976,7 +1995,7 @@ mod tests {
         assert_eq!(pm.altcolor.get("dd_p7"), Some(&("dd_p7".to_string(), true)));
         assert_eq!(pm.altcolor.get("other"), Some(&("other".to_string(), false)));
         let pup = scan::scan_pup(&d.join("pup")).unwrap();
-        let script = ScriptInfo { rom: None, pup: vec!["drdudepack".into()] };
+        let script = ScriptInfo { rom: None, pup: vec!["drdudepack".into()], folders: vec!["drdude.ultradmd".into(), "notthere.ultradmd".into(), "music".into()], music: vec!["dudes".into(), "one.mp3".into(), "absent".into()], plays: Some("dudes".into()) };
         let all = plan::Sources { game: Some(&game), script: Some(&script), media: Some(&media), pinmame: Some(&pm), pup: Some(&pup) };
         let mut o = plan::Options::default();
         o.nvram = true;
@@ -1991,10 +2010,13 @@ mod tests {
                 "Dr. Dude (Bally 1990).txt",
                 "Dr. Dude (Bally 1990).vbs",
                 "Dr. Dude (Bally 1990).vpx",
+                "DrDude.UltraDMD",
                 "altsound/dd_p7",
                 "medias/(Playfield) Dr. Dude (Bally 1990).mp4",
                 "medias/(Wheel) Dr. Dude (Bally 1990).apng",
                 "medias/(Wheel) Dr. Dude (Bally 1990).png",
+                "music/Dudes",
+                "music/One.mp3",
                 "pinmame/nvram/dd_p7.nv",
                 "pinmame/roms/dd_p7.zip",
                 "pupvideos/DrDudePack",
@@ -2006,6 +2028,8 @@ mod tests {
         // switched off parts are left out
         let mut few = plan::Options::default();
         (few.ini, few.info, few.vbs, few.other, few.rom, few.media) = (false, false, false, false, false, [false; MEDIA.len()]);
+        few.flex = false;
+        few.music = false;
         (few.altsound, few.altcolor, few.pup) = (false, false, false);
         let p2 = plan::plan(t, "Anderer Ordner", true, all, &few);
         // as a further table of a folder: backglass, .info and media named after the table, not the folder
@@ -2023,12 +2047,15 @@ mod tests {
         let dest = d.join("dst").join(&folder);
         let files: Vec<(PathBuf, PathBuf)> = p.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         tx.send(copy::Job { table: t.stem.clone(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
-        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 16, skipped: 0, .. })));
+        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 19, skipped: 0, .. })));
         assert_eq!(std::fs::metadata(dest.join("Dr. Dude (Bally 1990).vpx")).unwrap().len(), 9_000_000);
         assert_eq!(std::fs::read(dest.join("pinmame/roms/dd_p7.zip")).unwrap(), b"rom");
         assert_eq!(std::fs::read(dest.join("medias/(Wheel) Dr. Dude (Bally 1990).apng")).unwrap(), b"wheel");
         assert_eq!(std::fs::read(dest.join("altsound/dd_p7/sub/a.ogg")).unwrap(), b"ogg");
         assert_eq!(std::fs::read(dest.join("serum/dd_p7/dd_p7.cRZ")).unwrap(), b"serum");
+        assert_eq!(std::fs::read(dest.join("DrDude.UltraDMD/sub/a.gif")).unwrap(), b"gif");
+        assert!(!dest.join("OtherDMD").exists() && !dest.join("music/Other").exists() && !dest.join("music/Two.mp3").exists());
+        assert!(dest.join("music/Dudes/a.gif").is_file() && dest.join("music/One.mp3").is_file());
         assert_eq!(std::fs::read(dest.join("pupvideos/DrDudePack/videos/intro.mp4")).unwrap(), b"mp4");
         let m_src = std::fs::metadata(src.join("Dr. Dude (Bally 1990).vpx")).unwrap().modified().unwrap();
         let m_dst = std::fs::metadata(dest.join("Dr. Dude (Bally 1990).vpx")).unwrap().modified().unwrap();
@@ -2052,7 +2079,7 @@ mod tests {
 
         // again without overwrite: only the new PuP file is copied, the rest is skipped
         tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
-        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, skipped: 16, .. })));
+        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, skipped: 19, .. })));
         let other = &tables[1];
         let po = plan::plan(other, "Bestehend", true, plan::Sources { media: Some(&media), pinmame: Some(&pm), pup: Some(&pup), ..Default::default() }, &o);
         assert!(po.missing.iter().any(|m| m.contains("nicht in der Popper")));
@@ -2183,6 +2210,65 @@ mod tests {
         eprintln!("{} Tische: {named} nennen einen PuP-Pack, {found} davon gefunden, {by_rom} über die ROM, {locked} ohne lesbares Script", tables.len() / 5);
         for n in not_found.iter().take(15) {
             eprintln!("  nicht gefunden: {n}");
+        }
+    }
+
+    /// Which folders beside the tables of the real collection belong to which table (run with --ignored)
+    #[test]
+    #[ignore]
+    fn survey_flexdmd() {
+        for cat in ["Original", "EM", "SS", "Example", "Non Pinball"] {
+            let tables = scan::scan_source(&Path::new(r"P:\VisualPinball\Tables").join(cat)).unwrap();
+            let Some(folders) = tables.first().map(|t| t.folders.clone()) else { continue };
+            let mut users: std::collections::BTreeMap<&String, Vec<&str>> = folders.keys().map(|k| (k, Vec::new())).collect();
+            let mut absent = Vec::new();
+            for t in &tables {
+                let info = script::read_script(&t.vpx).map(|s| script::parse(&s)).unwrap_or_default();
+                for f in &info.folders {
+                    match users.get_mut(f) {
+                        Some(u) => u.push(&t.stem),
+                        None if f.ends_with(".ultradmd") || f.ends_with(".flexdmd") => absent.push(format!("{}: {f}", t.stem)),
+                        None => {}
+                    }
+                }
+            }
+            eprintln!("## {cat}: {} Tische, {} Ordner; genannt, aber nicht da: {}", tables.len(), folders.len(), absent.len());
+            for (f, u) in users {
+                eprintln!("  {f}: {u:?}");
+            }
+            for a in absent.iter().take(25) {
+                eprintln!("  fehlt: {a}");
+            }
+        }
+    }
+
+    /// Which music of the real collection belongs to which table (run with --ignored)
+    #[test]
+    #[ignore]
+    fn survey_music() {
+        for cat in ["Original", "EM", "SS", "Example", "Non Pinball"] {
+            let tables = scan::scan_source(&Path::new(r"P:\VisualPinball\Tables").join(cat)).unwrap();
+            let Some(music) = tables.first().map(|t| t.music.clone()) else { continue };
+            let mut users: std::collections::BTreeMap<&String, Vec<&str>> = music.keys().map(|k| (k, Vec::new())).collect();
+            let (mut with, mut absent) = (0, Vec::new());
+            for t in &tables {
+                let info = script::read_script(&t.vpx).map(|s| script::parse(&s)).unwrap_or_default();
+                let hits: Vec<&String> = info.music.iter().filter(|m| music.contains_key(*m)).collect();
+                with += !hits.is_empty() as usize;
+                if let Some(p) = info.plays.filter(|_| hits.is_empty()) {
+                    absent.push(format!("{}: {p}", t.stem));
+                }
+                for h in hits {
+                    users.get_mut(h).unwrap().push(&t.stem);
+                }
+            }
+            eprintln!("## {cat}: {} Tische, {with} mit Musik; {} nicht da", tables.len(), absent.len());
+            for (f, u) in users.iter().filter(|(_, u)| u.len() != 1) {
+                eprintln!("  {f}: {u:?}");
+            }
+            for a in &absent {
+                eprintln!("  fehlt: {a}");
+            }
         }
     }
 }

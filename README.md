@@ -45,6 +45,8 @@ switches are saved: on Windows in `%APPDATA%\vpx_migrator`, on Linux in `~/.conf
 - **PinMAME:** ROM, NVRAM (high scores), AltSound, AltColor.
 - **Media:** wheel, playfield video, backglass video, DMD video, topper, audio, launch audio, loading video.
 - **PuP:** the PuP pack of the table.
+- **DMD:** the folder with the pictures, videos and fonts of **FlexDMD / UltraDMD** (see below).
+- **Music:** the music the script plays with `PlayMusic` (see below).
 
 The table (`.vpx`) itself is always copied.
 
@@ -53,6 +55,8 @@ The table (`.vpx`) itself is always copied.
 Each row is a table of the source folder. On the right of a row you see:
 
 - the ROM, red if it is missing in the PinMAME folder; an alias shows the ROM it stands for (`alias → rom`);
+- **♪**: music was found;
+- **Flex**: a FlexDMD / UltraDMD folder was found;
 - **PuP**, **AC**, **AS**: a PuP pack, AltColor or AltSound was found;
 - the files beside the table (`directb2s info ini …`);
 - the number of media files and the size.
@@ -123,6 +127,28 @@ AltColor and PuP pack under the real ROM name (and then under the alias). The RO
 e.g. `pinmame/roms/afm_113b.zip` for the alias `afm_113`. The log notes the alias: the `VPMAlias.txt` of the
 VPX 10.9 installation needs the same line.
 
+## FlexDMD and UltraDMD
+
+Many original tables draw their DMD with FlexDMD or UltraDMD and keep the pictures, videos and fonts for it in a
+folder beside the tables, such as `acdc.UltraDMD`, `Fallout.FlexDMD` or `BloodMachinesDMD`. The migrator reads from the
+script of a table which folder it uses, so the name of the folder does not matter. The folder is copied with its name
+into the folder of the table, where the script looks for it. If the script names such a folder but it is not there,
+the tooltip says so.
+
+Folders that no script names are not copied, nor are the folders `user` and `cache`.
+
+## Music
+
+Tables play music with `PlayMusic "Aerosmith/0.mp3"` from the folder `music`, which all tables share. VPX 10.9 looks for
+it in the folder `music` beside the table first. The migrator reads from the script which music a table plays and copies
+only that, to `music/` in the folder of the table. A subfolder is copied whole, because the titles are often put together
+while playing; files that lie directly in `music` are copied one by one.
+
+The music is looked for in the folder `music` inside the source folder, then in the two folders above it (the `Music`
+folder of the VPX installation), and at last in the `music` folders of the folders beside the source folder, as in
+collections sorted into `Original`, `EM`, `SS` … If a script plays music that is not there, the tooltip says so.
+Music used by several tables is copied for each of them.
+
 ## The layout in the target
 
 ```text
@@ -136,6 +162,8 @@ Table Name (Manufacturer Year)/
     serum/<rom>/                              Serum colorization (.cRZ/.cROM/.cROMc)
     altsound/<rom>/
     pupvideos/<pack>/                         PuP pack
+    <name>.UltraDMD/, <name>DMD/ …            pictures, videos and fonts of FlexDMD / UltraDMD
+    music/<name>/ …                           music of the table
     medias/(Wheel) <folder>.png               frontend media "(Type) name.ext"
 ```
 
