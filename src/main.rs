@@ -13,6 +13,7 @@
 mod lang;
 mod copy;
 mod links;
+mod metal;
 mod plan;
 mod scan;
 mod script;
@@ -203,6 +204,7 @@ struct App {
     updates_opts: plan::Options,
     log: Vec<(Color32, String)>,
     logo: Option<egui::TextureHandle>,
+    metal: Option<metal::Metal>,
     ctx: egui::Context,
 }
 
@@ -316,6 +318,7 @@ impl App {
             updates_opts: plan::Options::default(),
             log: Vec::new(),
             logo: None,
+            metal: None,
             ctx: ctx.clone(),
         };
         if let Some(text) = config_file().and_then(|f| std::fs::read_to_string(f).ok()) {
@@ -1005,7 +1008,7 @@ impl App {
                 let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
                 ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)))
             });
-            ui.image((logo.id(), egui::vec2(56.0, 56.0)));
+            ui.image((logo.id(), egui::vec2(67.0, 67.0)));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 theme::title(ui, "VPX Migrator");
@@ -1877,15 +1880,16 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
-        egui::Panel::top("top").show(root, |ui| {
+        metal::background(root, &mut self.metal);
+        egui::Panel::top("top").frame(metal::panel()).show(root, |ui| {
             ui.add_space(4.0);
             self.header(ui);
             ui.add_space(4.0);
             self.config(ui);
             ui.add_space(4.0);
         });
-        egui::Panel::bottom("status").show(root, |ui| self.status_bar(ui));
-        egui::CentralPanel::default().show(root, |ui| {
+        egui::Panel::bottom("status").frame(metal::panel()).show(root, |ui| self.status_bar(ui));
+        egui::CentralPanel::default().frame(metal::panel()).show(root, |ui| {
             ui.columns(2, |cols| {
                 self.source_list(&mut cols[0]);
                 self.target_list(&mut cols[1]);

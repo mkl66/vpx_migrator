@@ -1,5 +1,5 @@
-//! Colors and colored widgets: the look of VPX Optimizer (black background, pinball colors),
-//! or a light look (white background, darker pinball colors), chosen at the top right.
+//! Colors and colored widgets: the look of VPX Optimizer (dark brushed metal, pinball colors),
+//! or a light look (light brushed metal, darker pinball colors), chosen at the top right.
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2, epaint::Mesh};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,10 +80,11 @@ const DARK: Palette = Palette {
     teal: Color32::from_rgb(0x2e, 0xd6, 0xa8),
     button: Color32::from_rgb(0x7d, 0xf5, 0x9b),
     red: Color32::from_rgb(0xff, 0x55, 0x5f),
-    gray: Color32::from_rgb(0x86, 0x98, 0x8e),
+    gray: Color32::from_rgb(0x9c, 0xac, 0xa3),
     text: Color32::from_rgb(0xdc, 0xe6, 0xe0),
     strong: Color32::WHITE,
-    card: Color32::from_rgb(0x06, 0x10, 0x0b),
+    // the metal shines through a little (premultiplied)
+    card: Color32::from_rgba_premultiplied(0x05, 0x0c, 0x08, 0xc8),
     row: Color32::from_rgb(0x12, 0x35, 0x26),
     field: Color32::from_rgb(0x0b, 0x1d, 0x15),
     drag: Color32::from_rgb(0x2a, 0x08, 0x1a),
@@ -99,7 +100,7 @@ const LIGHT_PALETTE: Palette = Palette {
     teal: Color32::from_rgb(0x2b, 0xb8, 0x90),
     button: Color32::from_rgb(0x7d, 0xe0, 0x98),
     red: Color32::from_rgb(0xc6, 0x28, 0x28),
-    gray: Color32::from_rgb(0x5e, 0x6b, 0x65),
+    gray: Color32::from_rgb(0x4c, 0x58, 0x52),
     text: Color32::from_rgb(0x1e, 0x28, 0x23),
     strong: Color32::from_rgb(0x0a, 0x0f, 0x0c),
     card: Color32::from_rgb(0xfb, 0xfd, 0xfc),
