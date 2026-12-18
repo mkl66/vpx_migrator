@@ -1,21 +1,21 @@
-//! The structure of a target folder for its flyover: its subfolders and files with sizes.
-//! Read in the background (a PuP pack can hold thousands of files), shown shortened.
+//! The structure of a target folder: its subfolders and files with sizes, for its flyover (only the
+//! sums) and its info window (everything). Read in the background: a PuP pack can hold thousands of files.
 
 use std::path::Path;
 
-pub struct Node {
-    pub name: String,
-    pub dir: bool,
+struct Node {
+    name: String,
+    dir: bool,
     /// The size of a file, or of all files in a folder
-    pub size: u64,
+    size: u64,
     /// The number of files in a folder, with those in its subfolders
-    pub files: usize,
+    files: usize,
     /// Folders first, then files, each sorted by name
-    pub children: Vec<Node>,
+    children: Vec<Node>,
 }
 
 /// Reads folder 'path' with everything in it
-pub fn read(path: &Path) -> Node {
+fn read(path: &Path) -> Node {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let mut node = Node { name, dir: true, size: 0, files: 0, children: Vec::new() };
     let Ok(rd) = std::fs::read_dir(path) else { return node };
@@ -50,47 +50,40 @@ pub struct Line {
     pub table: bool,
 }
 
-/// The lines to show: at most 'per_dir' entries of a folder, folders deeper than 'max_depth' only
-/// as a summary; 'size' writes a size
-pub fn lines(root: &Node, per_dir: usize, max_depth: usize, size: impl Fn(u64) -> String) -> Vec<Line> {
-    fn walk(n: &Node, depth: usize, top: &str, per_dir: usize, max_depth: usize, size: &dyn Fn(u64) -> String, out: &mut Vec<Line>) {
-        for (i, c) in n.children.iter().enumerate() {
-            if i == per_dir {
-                let rest = &n.children[i..];
-                let (dirs, files) = (rest.iter().filter(|c| c.dir).count(), rest.iter().filter(|c| !c.dir).count());
-                let bytes: u64 = rest.iter().map(|c| c.size).sum();
-                out.push(Line { depth, text: more(dirs, files), size: size(bytes), top: top.into(), dir: false, table: false });
-                break;
-            }
+/// Everything in a folder, ready to be shown
+pub struct Tree {
+    pub files: usize,
+    pub size: u64,
+    pub lines: Vec<Line>,
+}
+
+/// Reads folder 'path'; 'size' writes a size
+pub fn load(path: &Path, size: impl Fn(u64) -> String) -> Tree {
+    let root = read(path);
+    Tree { files: root.files, size: root.size, lines: lines(&root, size) }
+}
+
+/// One line for each folder and file
+fn lines(root: &Node, size: impl Fn(u64) -> String) -> Vec<Line> {
+    fn walk(n: &Node, depth: usize, top: &str, size: &dyn Fn(u64) -> String, out: &mut Vec<Line>) {
+        for c in &n.children {
             let top = if depth == 0 { if c.dir { c.name.clone() } else { String::new() } } else { top.to_string() };
             if c.dir {
-                let summary = if depth + 1 >= max_depth && !c.children.is_empty() { format!("   ({})", files_text(c.files)) } else { String::new() };
-                out.push(Line { depth, text: format!("{}{}{summary}", c.name, std::path::MAIN_SEPARATOR), size: size(c.size), top: top.clone(), dir: true, table: false });
-                if depth + 1 < max_depth {
-                    walk(c, depth + 1, &top, per_dir, max_depth, size, out);
-                }
+                out.push(Line { depth, text: format!("{}{}", c.name, std::path::MAIN_SEPARATOR), size: size(c.size), top: top.clone(), dir: true, table: false });
+                walk(c, depth + 1, &top, size, out);
             } else {
                 let table = c.name.to_lowercase().ends_with(".vpx");
-                out.push(Line { depth, text: c.name.clone(), size: size(c.size), top: top.clone(), dir: false, table });
+                out.push(Line { depth, text: c.name.clone(), size: size(c.size), top, dir: false, table });
             }
         }
     }
     let mut out = Vec::new();
-    walk(root, 0, "", per_dir, max_depth, &size, &mut out);
+    walk(root, 0, "", &size, &mut out);
     out
 }
 
 pub fn files_text(n: usize) -> String {
     if n == 1 { tr!("1 file", "1 Datei").to_string() } else { trf!("{n} files", "{n} Dateien") }
-}
-
-fn more(dirs: usize, files: usize) -> String {
-    match (dirs, files) {
-        (0, f) => trf!("… and {}", "… und {}", files_text(f)),
-        (1, 0) => tr!("… and 1 folder", "… und 1 Ordner").to_string(),
-        (d, 0) => trf!("… and {d} folders", "… und {d} Ordner"),
-        (d, f) => trf!("… and {d} folders, {}", "… und {d} Ordner, {}", files_text(f)),
-    }
 }
 
 #[cfg(test)]
@@ -114,17 +107,20 @@ mod tests {
         assert_eq!((n.files, n.size), (8, 1000 + 3 + 3 + 15));
         // folders first
         assert_eq!(n.children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["medias", "pupvideos", "Table (X 2000).ini", "Table (X 2000).vpx"]);
-        let l = lines(&n, 3, 2, |b| b.to_string());
+        let tree = load(&t, |b| b.to_string());
+        assert_eq!((tree.files, tree.size), (8, 1021));
+        // every folder and file has its line, however deep
+        let l = &tree.lines;
         let texts: Vec<&str> = l.iter().map(|l| l.text.as_str()).collect();
         let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(l.len(), 4 + 8, "{texts:?}");
         assert_eq!(texts[0], format!("medias{sep}"));
         assert_eq!(texts[1], "(Wheel) Table (X 2000).png");
         assert_eq!(l[1].top, "medias");
-        // the pack is deeper than 2 levels: only its summary
-        assert!(texts[3].starts_with(&format!("Pack{sep}")) && texts[3].contains('5'), "{texts:?}");
-        // the 4th entry of the table folder: "… 1 more"
-        assert!(texts.last().unwrap().starts_with('…'), "{texts:?}");
+        let last = l.iter().find(|l| l.text == "4.mp4").unwrap();
+        assert_eq!((last.depth, last.top.as_str(), last.size.as_str()), (3, "pupvideos", "3"));
         assert!(l.iter().any(|l| l.top.is_empty() && !l.dir && !l.table));
+        assert!(l.last().unwrap().table);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

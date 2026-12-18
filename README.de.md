@@ -107,12 +107,12 @@ Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün**. Se
 
 ### 6. Ziel-Folder (rechts)
 
-- **Bleibt die Maus** auf einem Folder stehen, öffnet sich ein Flyover mit seiner Struktur: die Unterordner und
-  Dateien mit ihren Größen sowie Zahl und Gesamtgröße aller Dateien. Große Ordner, etwa die Videos eines PuP-Packs,
-  werden zusammengefasst.
+- **Bleibt die Maus** auf einem Folder stehen, erscheinen Anzahl und Gesamtgröße aller Dateien darin.
 - **Klick** wählt einen Folder. Der **Pfeil** oder ein **Doppelklick** klappt ihn auf und zeigt seine Tische. In
   einem Folder mit mehreren Tischen ist der Haupttisch markiert.
 - **Doppelklick auf einen Tisch** in einem aufgeklappten Folder startet ihn mit VPX.
+- **Rechtsklick → „Info …“** öffnet ein Fenster mit allen Unterordnern und Dateien des Folders und ihren Größen. Es
+  ist die Standard-Aktion des Menüs: **Enter** führt sie aus. **Escape** schließt das Fenster.
 - **Rechtsklick → „Folder löschen …“** verschiebt den Folder mit allem, was darin liegt, in den Papierkorb. Seine
   Tische sind danach in der Quelle nicht mehr als migriert markiert. Auf einem Laufwerk ohne Papierkorb
   (z. B. einem Netzlaufwerk) löscht das System endgültig.

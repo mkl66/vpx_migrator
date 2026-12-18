@@ -104,11 +104,12 @@ is new. A **double click** on the table, or the button **"Migrate news (n)"**, c
 
 ### 6. Target folders (right)
 
-- **Resting the mouse** on a folder opens a flyover with its structure: the subfolders and files with their sizes,
-  and the number and total size of all files. Large folders, such as the videos of a PuP pack, are summed up.
+- **Resting the mouse** on a folder shows the number and total size of all files in it.
 - **Click** selects a folder. The **arrow** or a **double click** opens it and shows its tables. In a folder with
   several tables, the main table is marked.
 - **Double click on a table** in an opened folder starts it with VPX.
+- **Right click → "Info …"** opens a window with all subfolders and files of the folder and their sizes. It is the
+  default action of the menu: **Enter** runs it. **Escape** closes the window.
 - **Right click → "Delete folder …"** moves the folder with everything in it to the recycle bin (trash). Its
   tables are then no longer marked as migrated in the source. On a drive without a recycle bin (e.g. a network
   drive), the system deletes for good.
