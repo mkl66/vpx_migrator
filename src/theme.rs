@@ -1,48 +1,59 @@
 //! Colors and colored widgets: the look of VPX Optimizer (dark brushed metal, pinball colors),
-//! or a light look (light brushed metal, darker pinball colors), chosen at the top right.
+//! a light look (light brushed metal, darker pinball colors), or blue or green anodized metal, chosen at the top right.
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2, epaint::Mesh};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The look of the user interface
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Look {
     Dark,
     Light,
+    Blue,
+    Green,
 }
 
 impl Look {
+    pub const ALL: [Look; 4] = [Look::Dark, Look::Light, Look::Blue, Look::Green];
+
     pub fn code(self) -> &'static str {
         match self {
             Look::Dark => "dark",
             Look::Light => "light",
+            Look::Blue => "blue",
+            Look::Green => "green",
         }
     }
 
     pub fn from_code(code: &str) -> Option<Look> {
-        match code.trim().to_lowercase().as_str() {
-            "dark" => Some(Look::Dark),
-            "light" => Some(Look::Light),
-            _ => None,
-        }
+        let code = code.trim().to_lowercase();
+        Look::ALL.into_iter().find(|l| l.code() == code)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Look::Dark => tr!("Dark", "Dunkel"),
             Look::Light => tr!("Light", "Hell"),
+            Look::Blue => tr!("Blue", "Blau"),
+            Look::Green => tr!("Green", "Grün"),
+        }
+    }
+
+    fn palette(self) -> &'static Palette {
+        match self {
+            Look::Dark => &DARK,
+            Look::Light => &LIGHT,
+            Look::Blue => &BLUE,
+            Look::Green => &GREEN,
         }
     }
 }
 
-static LIGHT: AtomicBool = AtomicBool::new(false);
+/// The current look, as its place in Look::ALL
+static CURRENT: AtomicUsize = AtomicUsize::new(0);
 
 pub fn get() -> Look {
-    if LIGHT.load(Ordering::Relaxed) { Look::Light } else { Look::Dark }
-}
-
-pub fn light() -> bool {
-    get() == Look::Light
+    Look::ALL[CURRENT.load(Ordering::Relaxed)]
 }
 
 /// The colors of one look
@@ -68,6 +79,14 @@ struct Palette {
     field: Color32,
     /// The background of the label at the mouse while dragging
     drag: Color32,
+    /// The background of windows and menus
+    window: Color32,
+    faint: Color32,
+    selection: Color32,
+    /// Separators and the edges of windows
+    border: Color32,
+    /// Background and edge of buttons and fields: at rest, hovered, pressed, open
+    widgets: [(Color32, Color32); 4],
 }
 
 const DARK: Palette = Palette {
@@ -88,9 +107,19 @@ const DARK: Palette = Palette {
     row: Color32::from_rgb(0x12, 0x35, 0x26),
     field: Color32::from_rgb(0x0b, 0x1d, 0x15),
     drag: Color32::from_rgb(0x2a, 0x08, 0x1a),
+    window: Color32::from_rgb(0x07, 0x16, 0x10),
+    faint: Color32::from_rgb(0x0d, 0x1c, 0x16),
+    selection: Color32::from_rgb(0x1f, 0x6b, 0x47),
+    border: Color32::from_rgb(0x1f, 0x4a, 0x36),
+    widgets: [
+        (Color32::from_rgb(0x12, 0x35, 0x26), Color32::from_rgb(0x2f, 0x7d, 0x55)),
+        (Color32::from_rgb(0x1c, 0x52, 0x39), Color32::from_rgb(0x7d, 0xf5, 0x9b)),
+        (Color32::from_rgb(0x27, 0x70, 0x4d), Color32::from_rgb(0x7d, 0xf5, 0x9b)),
+        (Color32::from_rgb(0x12, 0x35, 0x26), Color32::from_rgb(0x7d, 0xf5, 0x9b)),
+    ],
 };
 
-const LIGHT_PALETTE: Palette = Palette {
+const LIGHT: Palette = Palette {
     cyan: Color32::from_rgb(0x00, 0x6f, 0x9e),
     orange: Color32::from_rgb(0xb8, 0x55, 0x00),
     pink: Color32::from_rgb(0xc0, 0x12, 0x6a),
@@ -107,10 +136,80 @@ const LIGHT_PALETTE: Palette = Palette {
     row: Color32::from_rgb(0xcf, 0xee, 0xdb),
     field: Color32::from_rgb(0xee, 0xf5, 0xf1),
     drag: Color32::from_rgb(0xfd, 0xe4, 0xf0),
+    window: Color32::WHITE,
+    faint: Color32::from_rgb(0xe8, 0xef, 0xeb),
+    selection: Color32::from_rgb(0xa6, 0xe3, 0xbe),
+    border: Color32::from_rgb(0xb4, 0xd0, 0xc0),
+    widgets: [
+        (Color32::from_rgb(0xe2, 0xf2, 0xe8), Color32::from_rgb(0x8c, 0xc0, 0xa2)),
+        (Color32::from_rgb(0xcf, 0xee, 0xdb), Color32::from_rgb(0x2f, 0x9e, 0x5c)),
+        (Color32::from_rgb(0xb5, 0xe5, 0xc7), Color32::from_rgb(0x2f, 0x9e, 0x5c)),
+        (Color32::from_rgb(0xe2, 0xf2, 0xe8), Color32::from_rgb(0x2f, 0x9e, 0x5c)),
+    ],
+};
+
+/// Blue anodized aluminium
+const BLUE: Palette = Palette {
+    cyan: Color32::from_rgb(0x5f, 0xe3, 0xff),
+    orange: Color32::from_rgb(0xff, 0xb3, 0x47),
+    pink: Color32::from_rgb(0xff, 0x8a, 0xc0),
+    yellow: Color32::from_rgb(0xff, 0xe8, 0x66),
+    green: Color32::from_rgb(0x5c, 0xf2, 0xa6),
+    light_green: Color32::from_rgb(0xc4, 0xf5, 0x8a),
+    teal: Color32::from_rgb(0x3f, 0xb8, 0xf0),
+    button: Color32::from_rgb(0x8f, 0xd0, 0xff),
+    red: Color32::from_rgb(0xff, 0x8a, 0x90),
+    gray: Color32::from_rgb(0xb0, 0xc3, 0xdb),
+    text: Color32::from_rgb(0xe2, 0xec, 0xfa),
+    strong: Color32::WHITE,
+    card: Color32::from_rgba_premultiplied(0x04, 0x0e, 0x20, 0xc0),
+    row: Color32::from_rgb(0x17, 0x40, 0x6f),
+    field: Color32::from_rgb(0x0a, 0x1f, 0x3d),
+    drag: Color32::from_rgb(0x2a, 0x0d, 0x2e),
+    window: Color32::from_rgb(0x08, 0x18, 0x2f),
+    faint: Color32::from_rgb(0x0f, 0x23, 0x40),
+    selection: Color32::from_rgb(0x1f, 0x5a, 0x9c),
+    border: Color32::from_rgb(0x2a, 0x54, 0x88),
+    widgets: [
+        (Color32::from_rgb(0x14, 0x35, 0x60), Color32::from_rgb(0x3a, 0x78, 0xb8)),
+        (Color32::from_rgb(0x1d, 0x4c, 0x86), Color32::from_rgb(0x8f, 0xd0, 0xff)),
+        (Color32::from_rgb(0x27, 0x63, 0xa8), Color32::from_rgb(0x8f, 0xd0, 0xff)),
+        (Color32::from_rgb(0x14, 0x35, 0x60), Color32::from_rgb(0x8f, 0xd0, 0xff)),
+    ],
+};
+
+/// Green anodized aluminium
+const GREEN: Palette = Palette {
+    cyan: Color32::from_rgb(0x7d, 0xea, 0xff),
+    orange: Color32::from_rgb(0xff, 0xb8, 0x4d),
+    pink: Color32::from_rgb(0xff, 0x9a, 0xcb),
+    yellow: Color32::from_rgb(0xff, 0xf0, 0x6a),
+    green: Color32::from_rgb(0x6d, 0xff, 0x9e),
+    light_green: Color32::from_rgb(0xd8, 0xff, 0x6e),
+    teal: Color32::from_rgb(0x35, 0xd3, 0x9a),
+    button: Color32::from_rgb(0xa6, 0xf5, 0x8c),
+    red: Color32::from_rgb(0xff, 0x9a, 0x90),
+    gray: Color32::from_rgb(0xb0, 0xcb, 0xb8),
+    text: Color32::from_rgb(0xe4, 0xf4, 0xe8),
+    strong: Color32::WHITE,
+    card: Color32::from_rgba_premultiplied(0x03, 0x18, 0x0c, 0xc0),
+    row: Color32::from_rgb(0x15, 0x4c, 0x2c),
+    field: Color32::from_rgb(0x08, 0x29, 0x1a),
+    drag: Color32::from_rgb(0x2a, 0x12, 0x24),
+    window: Color32::from_rgb(0x06, 0x20, 0x0f),
+    faint: Color32::from_rgb(0x0d, 0x2e, 0x19),
+    selection: Color32::from_rgb(0x2a, 0x8a, 0x4c),
+    border: Color32::from_rgb(0x2c, 0x6a, 0x42),
+    widgets: [
+        (Color32::from_rgb(0x12, 0x45, 0x2a), Color32::from_rgb(0x3f, 0x9a, 0x5c)),
+        (Color32::from_rgb(0x1b, 0x60, 0x39), Color32::from_rgb(0xa6, 0xf5, 0x8c)),
+        (Color32::from_rgb(0x25, 0x7a, 0x4a), Color32::from_rgb(0xa6, 0xf5, 0x8c)),
+        (Color32::from_rgb(0x12, 0x45, 0x2a), Color32::from_rgb(0xa6, 0xf5, 0x8c)),
+    ],
 };
 
 fn pal() -> &'static Palette {
-    if light() { &LIGHT_PALETTE } else { &DARK }
+    get().palette()
 }
 
 pub fn cyan() -> Color32 { pal().cyan }
@@ -135,12 +234,9 @@ pub fn field() -> Color32 { pal().field }
 /// The background of the label at the mouse while dragging
 pub fn drag() -> Color32 { pal().drag }
 
-/// A color of one look in the other (for the lines of the log, written before the look was switched)
-pub fn convert(c: Color32, to: Look) -> Color32 {
-    let (from, to) = match to {
-        Look::Light => (&DARK, &LIGHT_PALETTE),
-        Look::Dark => (&LIGHT_PALETTE, &DARK),
-    };
+/// A color of look 'from' in look 'to' (for the lines of the log, written before the look was switched)
+pub fn convert(c: Color32, from: Look, to: Look) -> Color32 {
+    let (from, to) = (from.palette(), to.palette());
     let pairs = [
         (from.cyan, to.cyan),
         (from.orange, to.orange),
@@ -168,62 +264,31 @@ pub fn logo_rgba() -> (u32, u32, Vec<u8>) {
 
 /// Sets the look of the whole program
 pub fn apply(ctx: &egui::Context, look: Look) {
-    LIGHT.store(look == Look::Light, Ordering::Relaxed);
+    CURRENT.store(Look::ALL.iter().position(|l| *l == look).unwrap_or(0), Ordering::Relaxed);
     let p = pal();
-    let mut v = match look {
-        Look::Dark => {
-            ctx.set_theme(egui::Theme::Dark);
-            let mut v = egui::Visuals::dark();
-            v.panel_fill = Color32::BLACK;
-            v.window_fill = Color32::from_rgb(0x07, 0x16, 0x10);
-            v.faint_bg_color = Color32::from_rgb(0x0d, 0x1c, 0x16);
-            v.selection.bg_fill = Color32::from_rgb(0x1f, 0x6b, 0x47);
-            v
-        }
-        Look::Light => {
-            ctx.set_theme(egui::Theme::Light);
-            let mut v = egui::Visuals::light();
-            v.panel_fill = Color32::from_rgb(0xf1, 0xf4, 0xf2);
-            v.window_fill = Color32::WHITE;
-            v.faint_bg_color = Color32::from_rgb(0xe8, 0xef, 0xeb);
-            v.selection.bg_fill = Color32::from_rgb(0xa6, 0xe3, 0xbe);
-            v
-        }
-    };
+    // blue and green are dark looks, too
+    let light = look == Look::Light;
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
+    let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    // the window itself has the metal as its background
+    v.panel_fill = if light { Color32::from_rgb(0xf1, 0xf4, 0xf2) } else { Color32::BLACK };
+    v.window_fill = p.window;
+    v.faint_bg_color = p.faint;
+    v.selection.bg_fill = p.selection;
     v.extreme_bg_color = p.field;
     v.hyperlink_color = p.cyan;
     v.selection.stroke = Stroke::new(1.0, p.cyan);
     let radius = CornerRadius::same(7);
     let w = &mut v.widgets;
-    let (border, states) = match look {
-        Look::Dark => (
-            Color32::from_rgb(0x1f, 0x4a, 0x36),
-            [
-                (Color32::from_rgb(0x12, 0x35, 0x26), Color32::from_rgb(0x2f, 0x7d, 0x55)),
-                (Color32::from_rgb(0x1c, 0x52, 0x39), p.button),
-                (Color32::from_rgb(0x27, 0x70, 0x4d), p.button),
-                (Color32::from_rgb(0x12, 0x35, 0x26), p.button),
-            ],
-        ),
-        Look::Light => (
-            Color32::from_rgb(0xb4, 0xd0, 0xc0),
-            [
-                (Color32::from_rgb(0xe2, 0xf2, 0xe8), Color32::from_rgb(0x8c, 0xc0, 0xa2)),
-                (Color32::from_rgb(0xcf, 0xee, 0xdb), Color32::from_rgb(0x2f, 0x9e, 0x5c)),
-                (Color32::from_rgb(0xb5, 0xe5, 0xc7), Color32::from_rgb(0x2f, 0x9e, 0x5c)),
-                (Color32::from_rgb(0xe2, 0xf2, 0xe8), Color32::from_rgb(0x2f, 0x9e, 0x5c)),
-            ],
-        ),
-    };
-    w.noninteractive.bg_stroke = Stroke::new(1.0, border);
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-    for (state, (fill, line)) in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open].into_iter().zip(states) {
+    for (state, (fill, line)) in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open].into_iter().zip(p.widgets) {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke = Stroke::new(1.0, line);
         state.corner_radius = radius;
     }
-    if look == Look::Light {
+    if light {
         w.inactive.fg_stroke = Stroke::new(1.0, p.text);
         w.hovered.fg_stroke = Stroke::new(1.5, p.strong);
         w.active.fg_stroke = Stroke::new(1.5, p.strong);
@@ -298,4 +363,52 @@ pub fn title(ui: &mut egui::Ui, text: &str) {
 /// Heading of a card: colored, bold
 pub fn heading(ui: &mut egui::Ui, text: &str, color: Color32) {
     ui.label(RichText::new(text).size(16.0).strong().color(color));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: [f32; 3]) -> f32 {
+        let l = c.map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+        0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+    }
+
+    fn rgb(c: Color32) -> [f32; 3] {
+        [c.r(), c.g(), c.b()].map(|v| v as f32 / 255.0)
+    }
+
+    #[test]
+    fn looks() {
+        for from in Look::ALL {
+            assert_eq!(Look::from_code(from.code()), Some(from));
+            for to in Look::ALL {
+                let (a, b) = (from.palette(), to.palette());
+                for (x, y) in [(a.cyan, b.cyan), (a.orange, b.orange), (a.yellow, b.yellow), (a.green, b.green), (a.light_green, b.light_green), (a.red, b.red), (a.gray, b.gray)] {
+                    assert_eq!(convert(x, from, to), y, "{from:?} -> {to:?}");
+                }
+            }
+        }
+        assert_eq!(Look::from_code("pink"), None);
+    }
+
+    #[test]
+    fn colored_looks_are_readable() {
+        for look in [Look::Blue, Look::Green] {
+            let p = look.palette();
+            // the texts lie on the metal (the log), on a card above it and in windows
+            let metal = rgb(crate::metal::tone(look, 0.7));
+            let through = 1.0 - p.card.a() as f32 / 255.0;
+            let mut card = rgb(p.card);
+            for i in 0..3 {
+                card[i] += metal[i] * through;
+            }
+            for (place, back) in [("metal", metal), ("card", card), ("window", rgb(p.window)), ("field", rgb(p.field)), ("row", rgb(p.row))] {
+                for c in [p.cyan, p.orange, p.pink, p.yellow, p.green, p.light_green, p.red, p.gray, p.text, p.strong] {
+                    let contrast = (luminance(rgb(c)) + 0.05) / (luminance(back) + 0.05);
+                    assert!(contrast >= 4.5, "{look:?}: {c:?} on {place}: {contrast:.1}");
+                }
+            }
+        }
+    }
 }

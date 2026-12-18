@@ -1034,19 +1034,19 @@ impl App {
                     // the texts of the lists (what is new) are made again in the new language
                     self.updates_dirty = true;
                 }
-                // the look: dark (as the VPX Optimizer) or light
+                // the look: dark (as the VPX Optimizer), light, blue or green
                 let mut look = self.look;
                 egui::ComboBox::from_id_salt("look").selected_text(look.name()).show_ui(ui, |ui| {
-                    for choice in [theme::Look::Dark, theme::Look::Light] {
+                    for choice in theme::Look::ALL {
                         ui.selectable_value(&mut look, choice, choice.name());
                     }
                 });
                 if look != self.look {
-                    self.look = look;
+                    let old = std::mem::replace(&mut self.look, look);
                     theme::apply(ui.ctx(), look);
                     // the lines of the log keep their meaning in the new colors
                     for (color, _) in &mut self.log {
-                        *color = theme::convert(*color, look);
+                        *color = theme::convert(*color, old, look);
                     }
                 }
             });
@@ -2194,15 +2194,6 @@ mod tests {
         let p = plan::plan(t, &t.stem, true, plan::Sources { game: Some(&game), pinmame: Some(&pm2), ..Default::default() }, &o);
         assert_eq!(p.missing, ["ROM nix_l1.zip (Alias nix) nicht gefunden"]);
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn themes() {
-        let c = theme::convert(theme::cyan(), theme::Look::Light);
-        assert_ne!(c, theme::cyan());
-        assert_eq!(theme::convert(c, theme::Look::Dark), theme::cyan());
-        assert_eq!(theme::Look::from_code("light"), Some(theme::Look::Light));
-        assert_eq!(theme::Look::from_code(theme::Look::Dark.code()), Some(theme::Look::Dark));
     }
 
     #[test]

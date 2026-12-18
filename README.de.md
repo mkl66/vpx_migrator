@@ -20,7 +20,7 @@ Lade das ZIP für dein System von der Seite [Releases](../../releases) herunter,
 - **Linux:** `vpx_migrator`. Falls nötig, vorher mit `chmod +x vpx_migrator` ausführbar machen.
 
 Die Sprache stellst du **rechts oben** ein (English / Deutsch). Beim ersten Start gilt die Sprache des Systems.
-Daneben wählst du das Aussehen: **Dunkel** (dunkles gebürstetes Aluminium) oder **Hell** (helles gebürstetes Aluminium).
+Daneben wählst du das Aussehen: **Dunkel** oder **Hell** (gebürstetes Aluminium), **Blau** oder **Grün** (eloxiertes Aluminium).
 
 ## Das Fenster
 

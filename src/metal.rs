@@ -1,4 +1,4 @@
-//! The background of the window: brushed aluminium (dark or light), with a screw in each corner.
+//! The background of the window: brushed aluminium (dark, light, blue or green), with a screw in each corner.
 
 use crate::theme::{self, Look};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, epaint::Mesh, pos2, vec2};
@@ -20,19 +20,7 @@ pub struct Metal {
 
 impl Metal {
     pub fn new(ctx: &egui::Context, look: Look) -> Metal {
-        // (darkest, brightest) value of the metal
-        let (low, high) = match look {
-            Look::Dark => (32.0, 64.0),
-            Look::Light => (216.0, 250.0),
-        };
-        let pixels = brushed(SIZE, SIZE)
-            .into_iter()
-            .map(|v| {
-                let g = low + (high - low) * v;
-                // aluminium is slightly blue
-                Color32::from_rgb((g * 0.975) as u8, g as u8, (g * 1.02).min(255.0) as u8)
-            })
-            .collect();
+        let pixels = brushed(SIZE, SIZE).into_iter().map(|v| tone(look, v)).collect();
         let image = egui::ColorImage::new([SIZE, SIZE], pixels);
         Metal { look, texture: ctx.load_texture("metal", image, egui::TextureOptions::LINEAR_REPEAT) }
     }
@@ -47,7 +35,7 @@ impl Metal {
         let scale = painter.pixels_per_point() / SIZE as f32;
         // the light lies in soft bands across the brushing (the vertex colors only darken)
         let bands: [(f32, u8); 7] = match self.look {
-            Look::Dark => [(0.0, 165), (0.18, 235), (0.36, 175), (0.55, 255), (0.72, 180), (0.88, 225), (1.0, 160)],
+            Look::Dark | Look::Blue | Look::Green => [(0.0, 165), (0.18, 235), (0.36, 175), (0.55, 255), (0.72, 180), (0.88, 225), (1.0, 160)],
             Look::Light => [(0.0, 232), (0.18, 252), (0.36, 236), (0.55, 255), (0.72, 238), (0.88, 250), (1.0, 230)],
         };
         let slant = 60.0_f32.min(rect.width() * 0.05);
@@ -73,6 +61,19 @@ impl Metal {
             screw(painter, center, angle, self.look);
         }
     }
+}
+
+/// The color of the metal for a value 0..=1 of the brushing
+pub fn tone(look: Look, v: f32) -> Color32 {
+    let (low, high) = match look {
+        // plain aluminium is slightly blue, the colored one is anodized
+        Look::Dark => ([31.0, 32.0, 33.0], [62.0, 64.0, 65.0]),
+        Look::Light => ([211.0, 216.0, 220.0], [244.0, 250.0, 255.0]),
+        Look::Blue => ([13.0, 36.0, 74.0], [32.0, 72.0, 132.0]),
+        Look::Green => ([9.0, 44.0, 26.0], [24.0, 82.0, 49.0]),
+    };
+    let [r, g, b] = [0, 1, 2].map(|i| (low[i] + (high[i] - low[i]) * v) as u8);
+    Color32::from_rgb(r, g, b)
 }
 
 /// Brushed metal as values 0..=1: noise drawn out along each line, so that it repeats in both directions
@@ -121,7 +122,7 @@ fn disc(painter: &egui::Painter, center: Pos2, radius: f32, top: Color32, bottom
 fn screw(painter: &egui::Painter, center: Pos2, angle: f32, look: Look) {
     let g = Color32::from_gray;
     let (hole, bright, dark, slot, edge) = match look {
-        Look::Dark => (g(8), g(176), g(62), g(14), g(150)),
+        Look::Dark | Look::Blue | Look::Green => (g(8), g(176), g(62), g(14), g(150)),
         Look::Light => (g(120), g(252), g(146), g(62), g(255)),
     };
     let r = SCREW_RADIUS;

@@ -20,7 +20,7 @@ Download the zip for your system from the [Releases](../../releases) page, unpac
 - **Linux:** `vpx_migrator`. If needed, make it executable first with `chmod +x vpx_migrator`.
 
 The language is chosen at the **top right** (English / Deutsch). The first start uses the language of the system.
-Beside it you choose the look: **Dark** (dark brushed aluminium) or **Light** (light brushed aluminium).
+Beside it you choose the look: **Dark** or **Light** (brushed aluminium), **Blue** or **Green** (anodized aluminium).
 
 ## The window
 
