@@ -24,7 +24,10 @@ Beside it you choose the look: **Dark** or **Light** (brushed aluminium), **Blue
 
 ## The window
 
-### 1. Configuration (top)
+### 1. Setup
+
+The button **"⚙ Setup"** in the middle of the top line opens the window with the paths. It opens by itself as long as
+the source or the target folder is not entered yet. Every change works at once; Escape or the ✕ closes the window.
 
 | Field | What to enter |
 |---|---|
@@ -36,7 +39,8 @@ Beside it you choose the look: **Dark** or **Light** (brushed aluminium), **Blue
 | **PinMAME folder** | The folder with `roms`, `nvram`, `altsound`, `altcolor` and `VPMAlias.txt`. Leave it empty to use `VPinMAME` beside the VPX exe |
 | **PuP videos** | Popper's `PUPVideos` folder with the PuP packs |
 
-Each field shows on its right whether it is usable, e.g. "✔ 812 tables" or "✖ folder not found". All entries and
+Each field shows on its right whether it is usable, e.g. "✔ 812 tables" or "✖ folder not found". If a path is wrong, the
+Setup button turns red, and resting the mouse on it shows what is wrong. All entries and
 switches are saved: on Windows in `%APPDATA%\vpx_migrator`, on Linux in `~/.config/vpx_migrator`.
 
 ### 2. What is migrated (switches)

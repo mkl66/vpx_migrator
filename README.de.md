@@ -24,7 +24,10 @@ Daneben wählst du das Aussehen: **Dunkel** oder **Hell** (gebürstetes Aluminiu
 
 ## Das Fenster
 
-### 1. Konfiguration (oben)
+### 1. Setup
+
+Der Knopf **„⚙ Setup“** in der Mitte der obersten Zeile öffnet das Fenster mit den Pfaden. Es geht von selbst auf,
+solange Quell- oder Zielordner noch fehlen. Jede Änderung wirkt sofort; Escape oder das ✕ schließt das Fenster.
 
 | Feld | Was hinein gehört |
 |---|---|
@@ -36,7 +39,8 @@ Daneben wählst du das Aussehen: **Dunkel** oder **Hell** (gebürstetes Aluminiu
 | **PinMAME-Ordner** | Der Ordner mit `roms`, `nvram`, `altsound`, `altcolor` und `VPMAlias.txt`. Leer lassen, um `VPinMAME` neben der VPX-Exe zu nehmen |
 | **PuP-Videos** | Poppers Ordner `PUPVideos` mit den PuP-Packs |
 
-Rechts neben jedem Feld steht, ob es brauchbar ist, z. B. „✔ 812 Tische“ oder „✖ Ordner nicht gefunden“. Alle
+Rechts neben jedem Feld steht, ob es brauchbar ist, z. B. „✔ 812 Tische“ oder „✖ Ordner nicht gefunden“. Stimmt ein
+Pfad nicht, wird der Setup-Knopf rot, und die Maus darauf zeigt, was falsch ist. Alle
 Eingaben und Schalter werden gespeichert: unter Windows in `%APPDATA%\vpx_migrator`, unter Linux in
 `~/.config/vpx_migrator`.
 

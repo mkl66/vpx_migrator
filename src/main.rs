@@ -191,6 +191,8 @@ struct App {
     sel_folder: Option<PathBuf>,
     /// The target folder the user wants to delete (the question is shown)
     delete_ask: Option<PathBuf>,
+    /// The window with the paths is open
+    setup: bool,
     /// The target folder shown in the info window
     info: Option<PathBuf>,
     /// The target folder being moved to the recycle bin
@@ -312,6 +314,7 @@ impl App {
             wheels: Default::default(),
             trees: Default::default(),
             delete_ask: None,
+            setup: false,
             info: None,
             deleting: None,
             expanded: Default::default(),
@@ -356,6 +359,8 @@ impl App {
         lang::set(app.lang);
         theme::apply(ctx, app.look);
         app.saved_config = app.config_text();
+        // nothing works without these two, so a first start begins with the setup
+        app.setup = app.source.trim().is_empty() || app.target.trim().is_empty();
         app
     }
 
@@ -1007,19 +1012,22 @@ impl App {
     // ---------- the parts of the window ----------
 
     fn header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        let center = ui.max_rect().center().x;
+        let row = ui.horizontal(|ui| {
             let logo = self.logo.get_or_insert_with(|| {
                 let (w, h, data) = theme::logo_rgba();
                 let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &data);
                 ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)))
             });
             ui.image((logo.id(), egui::vec2(67.0, 67.0)));
-            ui.vertical(|ui| {
+            let title = ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 theme::title(ui, "VPX Migrator");
                 let sub = trf!("Version {}   ·   VPX 10.8 (Popper)  →  VPX 10.9, one folder per table", "Version {}   ·   VPX 10.8 (Popper)  →  VPX 10.9, ein Ordner pro Tisch", env!("CARGO_PKG_VERSION"));
                 ui.label(RichText::new(sub).size(11.0).color(theme::gray()));
             });
+            // where the title ends
+            let title = title.response.rect.right();
             // the language, as in the VPX Optimizer
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let mut l = self.lang;
@@ -1050,11 +1058,31 @@ impl App {
                     }
                 }
             });
+            title
         });
+        self.setup_button(ui, row.response.rect, center, row.inner);
         theme::rainbow_line(ui);
     }
 
-    fn config(&mut self, ui: &mut egui::Ui) {
+    /// The button for the setup window in the middle of the header, further right when the title needs the place
+    fn setup_button(&mut self, ui: &mut egui::Ui, row: egui::Rect, center: f32, title: f32) {
+        let errors: Vec<String> = self.path_status().into_iter().filter(|(color, _)| *color == theme::red()).map(|(_, text)| text).collect();
+        let size = Vec2::new(84.0, 30.0);
+        let pos = egui::pos2(center.max(title + 10.0 + size.x / 2.0), row.center().y);
+        let fill = if errors.is_empty() { theme::button_color() } else { theme::red() };
+        let button = egui::Button::new(RichText::new("⚙ Setup").size(15.0).color(Color32::BLACK)).fill(fill);
+        // a ui of its own, so that the header keeps its height
+        let rect = egui::Rect::from_center_size(pos, size);
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(rect)).put(rect, button);
+        // the paths are hidden now, so the button tells when one of them is wrong
+        r = r.on_hover_text(if errors.is_empty() { tr!("The folders and programs", "Die Ordner und Programme").to_string() } else { errors.join("\n") });
+        if r.clicked() {
+            self.setup = !self.setup;
+        }
+    }
+
+    /// Whether each path is usable, in the order of the setup window
+    fn path_status(&self) -> [(Color32, String); 7] {
         let src_status = if self.source.trim().is_empty() {
             (theme::gray(), String::new())
         } else if let Some(e) = &self.source_err {
@@ -1125,46 +1153,74 @@ impl App {
         } else {
             (theme::yellow(), tr!("reading ...", "lese ...").into())
         };
+        [src_status, tgt_status, exe_status, db_status, media_status, rom_status, pup_status]
+    }
 
-        theme::card(ui, theme::cyan(), |ui| {
-            let rows: [(&str, &mut String, Kind, (Color32, String)); 7] = [
-                ("Source-Table-Folder:", &mut self.source, Kind::Folder, src_status),
-                ("Target-Table-Folder:", &mut self.target, Kind::Folder, tgt_status),
-                ("VPX Exe:", &mut self.vpx_exe, Kind::Exe, exe_status),
-                (tr!("PinUP Popper database:", "PinUP Popper Datenbank:"), &mut self.popper_db, Kind::Database, db_status),
-                (tr!("PinUP Popper media:", "PinUP Popper Medien:"), &mut self.media_path, Kind::Folder, media_status),
-                (tr!("PinMAME folder:", "PinMAME-Ordner:"), &mut self.pinmame_path, Kind::Folder, rom_status),
-                (tr!("PuP videos:", "PuP-Videos:"), &mut self.pup_path, Kind::Folder, pup_status),
-            ];
-            let (label_w, button_w, status_w) = (185.0, 86.0, 170.0);
-            for (label, value, kind, (color, status)) in rows {
-                ui.horizontal(|ui| {
-                    let h = ui.spacing().interact_size.y;
-                    ui.allocate_ui_with_layout(Vec2::new(label_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.set_min_width(label_w);
-                        ui.label(RichText::new(label).strong().color(theme::yellow()));
-                    });
-                    let gap = ui.spacing().item_spacing.x;
-                    let width = (ui.available_width() - button_w - status_w - 2.0 * gap).max(150.0);
-                    ui.add(egui::TextEdit::singleline(value).desired_width(width));
-                    ui.allocate_ui_with_layout(Vec2::new(button_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        if theme::button(ui, true, tr!("Choose ...", "Wählen ...")) {
-                            if let Some(p) = pick(kind, value) {
-                                *value = p;
+    /// The setup window: the paths of the source, the target and the programs. Every change works at once
+    fn setup_window(&mut self, ctx: &egui::Context) {
+        if !self.setup {
+            return;
+        }
+        let [src, tgt, exe, db, media, rom, pup] = self.path_status();
+        let mut open = true;
+        // Escape first closes what lies above
+        let covered = self.info.is_some() || self.delete_ask.is_some() || !self.pending.is_empty() || egui::Popup::is_any_open(ctx);
+        let screen = ctx.content_rect();
+        egui::Window::new(RichText::new("Setup").strong().color(theme::cyan()))
+            .id(Id::unique("setup"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable([true, false])
+            .default_width((screen.width() - 60.0).min(960.0))
+            .min_width(600.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(screen.center())
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                let rows: [(&str, &mut String, Kind, (Color32, String)); 7] = [
+                    ("Source-Table-Folder:", &mut self.source, Kind::Folder, src),
+                    ("Target-Table-Folder:", &mut self.target, Kind::Folder, tgt),
+                    ("VPX Exe:", &mut self.vpx_exe, Kind::Exe, exe),
+                    (tr!("PinUP Popper database:", "PinUP Popper Datenbank:"), &mut self.popper_db, Kind::Database, db),
+                    (tr!("PinUP Popper media:", "PinUP Popper Medien:"), &mut self.media_path, Kind::Folder, media),
+                    (tr!("PinMAME folder:", "PinMAME-Ordner:"), &mut self.pinmame_path, Kind::Folder, rom),
+                    (tr!("PuP videos:", "PuP-Videos:"), &mut self.pup_path, Kind::Folder, pup),
+                ];
+                let (label_w, button_w, status_w) = (185.0, 86.0, 170.0);
+                for (label, value, kind, (color, status)) in rows {
+                    ui.horizontal(|ui| {
+                        let h = ui.spacing().interact_size.y;
+                        ui.allocate_ui_with_layout(Vec2::new(label_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_width(label_w);
+                            ui.label(RichText::new(label).strong().color(theme::yellow()));
+                        });
+                        let gap = ui.spacing().item_spacing.x;
+                        let width = (ui.available_width() - button_w - status_w - 2.0 * gap).max(150.0);
+                        ui.add(egui::TextEdit::singleline(value).desired_width(width));
+                        ui.allocate_ui_with_layout(Vec2::new(button_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if theme::button(ui, true, tr!("Choose ...", "Wählen ...")) {
+                                if let Some(p) = pick(kind, value) {
+                                    *value = p;
+                                }
                             }
+                        });
+                        let r = ui.allocate_ui_with_layout(Vec2::new(status_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(&status).color(color)).truncate());
+                        });
+                        if !status.is_empty() {
+                            r.response.on_hover_text(status);
                         }
                     });
-                    let r = ui.allocate_ui_with_layout(Vec2::new(status_w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(&status).color(color)).truncate());
-                    });
-                    if !status.is_empty() {
-                        r.response.on_hover_text(status);
-                    }
-                });
-            }
-        });
+                }
+                ui.add_space(4.0);
+            });
+        if !open || (!covered && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+            self.setup = false;
+        }
+    }
 
-        // which parts are migrated
+    /// The switches: which parts are migrated
+    fn switches(&mut self, ui: &mut egui::Ui) {
         theme::card(ui, theme::green(), |ui| {
             let o = &mut self.opts;
             ui.horizontal_wrapped(|ui| {
@@ -1830,7 +1886,10 @@ impl App {
             } else if self.outstanding > 0 {
                 ui.spinner();
             } else {
-                ui.label(RichText::new(tr!("Ready", "Bereit")).color(theme::gray()));
+                match self.path_status().into_iter().find(|(color, _)| *color == theme::yellow()) {
+                    Some((color, text)) => ui.label(RichText::new(text).color(color)),
+                    None => ui.label(RichText::new(tr!("Ready", "Bereit")).color(theme::gray())),
+                };
                 if !self.log.is_empty() && theme::button(ui, true, tr!("Clear log", "Protokoll leeren")) {
                     self.log.clear();
                 }
@@ -1935,7 +1994,7 @@ impl eframe::App for App {
             ui.add_space(4.0);
             self.header(ui);
             ui.add_space(4.0);
-            self.config(ui);
+            self.switches(ui);
             ui.add_space(4.0);
         });
         egui::Panel::bottom("status").frame(metal::panel()).show(root, |ui| self.status_bar(ui));
@@ -1945,6 +2004,7 @@ impl eframe::App for App {
                 self.target_list(&mut cols[1]);
             });
         });
+        self.setup_window(&ctx);
         self.info_window(&ctx);
         self.conflict_dialog(&ctx);
         self.delete_dialog(&ctx);
@@ -1956,7 +2016,7 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let (width, height, rgba) = theme::logo_rgba();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_icon(egui::IconData { rgba, width, height }).with_inner_size([1200.0, 820.0]).with_min_inner_size([760.0, 520.0]),
+        viewport: egui::ViewportBuilder::default().with_icon(egui::IconData { rgba, width, height }).with_inner_size([1200.0, 820.0]).with_min_inner_size([780.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(
