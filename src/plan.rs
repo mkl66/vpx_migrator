@@ -145,9 +145,8 @@ fn media_keys(t: &SourceTable, game: Option<&Game>) -> Vec<String> {
 
 /// The wheel picture of a table in the frontend media (a picture format, not a video)
 pub fn wheel(t: &SourceTable, game: Option<&Game>, media: Option<&MediaIndex>) -> Option<PathBuf> {
-    let wheels = media?.by_type.first()?;
     let picture = |f: &&PathBuf| f.extension().is_some_and(|e| ["png", "apng", "jpg", "jpeg"].contains(&e.to_string_lossy().to_lowercase().as_str()));
-    media_keys(t, game).iter().filter_map(|k| wheels.get(k)).flatten().find(picture).cloned()
+    media?.find(0, &media_keys(t, game), game.and_then(|g| g.title.as_ref())).into_iter().find(picture).cloned()
 }
 
 pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options) -> Plan {
@@ -292,7 +291,7 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
                     if !o.media[i] {
                         continue;
                     }
-                    let files: Vec<&PathBuf> = keys.iter().filter_map(|k| m.by_type.get(i).and_then(|t| t.get(k))).flatten().collect();
+                    let files = m.find(i, &keys, game.and_then(|g| g.title.as_ref()));
                     if files.is_empty() {
                         missing.push(trf!("no {label}", "kein {label}"));
                     }

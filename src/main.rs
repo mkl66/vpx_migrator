@@ -2102,7 +2102,7 @@ mod tests {
         assert_eq!(t.stem, "Dr. Dude (Bally 1990)");
         assert_eq!(t.companion_text(), "directb2s info ini txt vbs");
 
-        let game = Game { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "dd_p7".into() };
+        let game = Game { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "dd_p7".into(), title: None };
         let media = scan::scan_media(&d.join("media")).unwrap();
         let pm_dir = scan::default_pinmame_dir(&d.join("vpx/VPinballX.exe")).expect("VPinMAME beside the exe");
         let pm = scan::scan_pinmame(&pm_dir).unwrap();
@@ -2235,7 +2235,7 @@ mod tests {
 
         let tables = scan::scan_source(&d.join("src")).unwrap();
         let t = &tables[0];
-        let game = Game { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "drdude".into() };
+        let game = Game { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "drdude".into(), title: None };
         let all = plan::Sources { game: Some(&game), pinmame: Some(&pm), ..Default::default() };
         let mut o = plan::Options::default();
         o.nvram = true;
@@ -2302,7 +2302,7 @@ mod tests {
         }
         assert!(scan::scan_media(&d.join("Databases")).is_err());
         let media = scan::scan_media(&d.join("Media/Visual Pinball")).unwrap();
-        assert_eq!(media.files, 5);
+        assert_eq!(media.files, 6);
 
         w("Tables/tz_v2.vpx", b"vpx");
         let tables = scan::scan_source(&d.join("Tables")).unwrap();
@@ -2314,6 +2314,72 @@ mod tests {
         }
         assert_eq!(medias.len(), 5);
         assert!(plan::wheel(&tables[0], Some(tz), Some(&media)).is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Media whose names are only alike, as PinballX finds them
+    #[test]
+    fn similar_media_names() {
+        let d = temp("similar");
+        let w = |rel: &str, data: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, data).unwrap();
+        };
+        let game = |file: &str, description: &str| format!("<game name=\"{file}\"><description>{description}</description></game>");
+        w("db/vp.xml", &format!("<menu>{}{}{}{}</menu>", game("big", "The Big Game (Stern 1980)"), game("st79", "Star Trek (Bally 1979)"), game("st13", "Star Trek (Stern 2013)"), game("trek", "Star Trek Voyage (Ich 2020)")));
+        for f in ["Wheel Images/Big Game.png", "Wheel Images/Big Game 2 (Stern 1980).png", "Wheel Images/Star Trek.png", "Wheel Images/Star Trek (2013).png", "Table Videos/Big Game (Stern) (1980) (JPSalas) (1.0.2).f4v", "Table Videos/Big Game (Other) (1999).mp4", "Table Videos/About this folder.txt", "Table Images/big.png", "Table Images/- system -.png"] {
+            w(&format!("media/{f}"), "x");
+        }
+        let games = scan::read_games(&d.join("db/vp.xml")).unwrap();
+        let media = scan::scan_media(&d.join("media")).unwrap();
+        assert_eq!(media.files, 7);
+        let find = |i: usize, file: &str| -> Vec<String> {
+            let g = &games[file];
+            media.find(i, &[g.name.to_lowercase(), file.to_string()], g.title.as_ref()).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(find(0, "big"), ["Big Game.png"]);
+        // the video of the same year, before the picture with the exact name
+        assert_eq!(find(1, "big"), ["Big Game (Stern) (1980) (JPSalas) (1.0.2).f4v"]);
+        assert_eq!(find(0, "st13"), ["Star Trek (2013).png"]);
+        // "Star Trek.png" could be of either Star Trek
+        assert!(find(0, "st79").is_empty());
+        assert!(find(0, "trek").is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The demo tables and media of a PinballX installation (only read), copied into a folder of the test
+    #[test]
+    fn real_pinballx() {
+        let pbx = Path::new(r"D:\VPin\PinballX");
+        let xml = pbx.join(r"Databases\Visual Pinball\Visual Pinball.xml");
+        let demo = pbx.join(r"Media\Visual Pinball\Wheel Images\Big Game.png");
+        if !xml.exists() || !demo.exists() {
+            return;
+        }
+        let games = scan::read_games(&xml).unwrap();
+        let media = scan::scan_media(&pbx.join(r"Media\Visual Pinball")).unwrap();
+        let d = temp("real_pinballx");
+        std::fs::create_dir_all(d.join("src")).unwrap();
+        for (file, medias) in [("16-9 Big Game", 3), ("Road Kings VP9 FS", 3)] {
+            let Some(game) = games.get(&file.to_lowercase()) else { continue };
+            std::fs::write(d.join("src").join(format!("{file}.vpx")), b"vpx").unwrap();
+            let tables = scan::scan_source(&d.join("src")).unwrap();
+            let t = tables.iter().find(|t| t.stem == file).unwrap();
+            let p = plan::plan(t, file, true, plan::Sources { game: Some(game), media: Some(&media), ..Default::default() }, &plan::Options::default());
+            for (_, i) in &p.items {
+                eprintln!("  {}  <-  {}", i.rel.display(), i.src.display());
+            }
+            assert_eq!(p.count(plan::Kind::Media), medias, "{file}");
+            let (tx, rx) = copy::spawn(Arc::new(AtomicBool::new(false)), egui::Context::default());
+            let files: Vec<(PathBuf, PathBuf)> = p.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
+            let dest = d.join("dst").join(file);
+            tx.send(copy::Job { table: file.into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
+            assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 4, .. })));
+            for (from, to) in files {
+                assert_eq!(std::fs::read(from).unwrap(), std::fs::read(dest.join(to)).unwrap());
+            }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -149,12 +149,45 @@ pub fn scan_target(dir: &Path) -> Result<Target, String> {
 }
 
 /// What the frontend knows of a table
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Game {
     /// The name of its media files (Popper: GameName, PinballX and PinballY: the description)
     pub name: String,
     pub display: String,
     pub rom: String,
+    /// PinballX also shows media whose name is only alike; none for Popper, which wants the exact name
+    pub title: Option<Title>,
+}
+
+/// The title of a game, to find media whose name is only alike: the demo media of PinballX for "Big Game (Stern 1980)"
+/// are "Big Game.png" and "Big Game (Stern) (1980) (JPSalas, Iceman5000) (1.0.2).f4v"
+#[derive(Clone, PartialEq, Debug)]
+pub struct Title {
+    /// The text before the first bracket: only letters and digits, lower case, without "the"
+    key: String,
+    /// The year in the brackets
+    year: Option<String>,
+    /// Another game has this title and another year: a file without a year could be of either
+    shared: bool,
+}
+
+impl Title {
+    fn new(name: &str) -> Option<Self> {
+        let name = name.to_lowercase();
+        let (title, rest) = name.split_at(name.find(['(', '[']).unwrap_or(name.len()));
+        let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
+        let key: String = words(title).into_iter().filter(|w| w != "the").collect();
+        let year = words(rest).into_iter().find(|w| w.len() == 4 && (w.starts_with("19") || w.starts_with("20")) && w.bytes().all(|b| b.is_ascii_digit()));
+        (!key.is_empty()).then_some(Self { key, year, shared: false })
+    }
+
+    /// Whether a media file of the same title and 'year' can belong to this game
+    fn fits(&self, year: &Option<String>) -> bool {
+        match (&self.year, year) {
+            (Some(a), Some(b)) => a == b,
+            _ => !self.shared,
+        }
+    }
 }
 
 /// The games of the database of a frontend, by their file name without .vpx (lower case). The content tells which
@@ -182,6 +215,13 @@ fn read_xml_folder(db: &Path) -> Result<HashMap<String, Game>, String> {
             games.entry(stem).or_insert(game);
         }
     }
+    let mut years: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    for t in games.values().filter_map(|g| g.title.as_ref()) {
+        years.entry(t.key.clone()).or_default().extend(t.year.clone());
+    }
+    for t in games.values_mut().filter_map(|g| g.title.as_mut()) {
+        t.shared = years[&t.key].len() > 1;
+    }
     Ok(games)
 }
 
@@ -200,7 +240,11 @@ fn read_xml(db: &Path) -> Result<HashMap<String, Game>, String> {
         let file = node.attributes().find(|a| a.name().eq_ignore_ascii_case("name")).map(|a| a.value().trim()).unwrap_or_default();
         if !file.is_empty() {
             let display = field("description");
-            games.entry(table_key(file)).or_insert(Game { name: media_name(&display), rom: field("rom"), display });
+            let mut title = Title::new(&display);
+            if let Some(t) = title.as_mut().filter(|t| t.year.is_none()) {
+                t.year = Some(field("year")).filter(|y| !y.is_empty());
+            }
+            games.entry(table_key(file)).or_insert(Game { name: media_name(&display), rom: field("rom"), display, title });
         }
     }
     Ok(games)
@@ -282,7 +326,7 @@ fn read_popper(db: &Path) -> Result<HashMap<String, Game>, String> {
     let mut games = HashMap::new();
     for (file, display, rom, name) in rows.flatten() {
         let Some(file) = file else { continue };
-        games.insert(table_key(file.trim()), Game { name: name.unwrap_or_default().trim().to_string(), display: display.unwrap_or_default().trim().to_string(), rom: rom.unwrap_or_default().trim().to_string() });
+        games.insert(table_key(file.trim()), Game { name: name.unwrap_or_default().trim().to_string(), display: display.unwrap_or_default().trim().to_string(), rom: rom.unwrap_or_default().trim().to_string(), title: None });
     }
     Ok(games)
 }
@@ -308,10 +352,10 @@ pub const MEDIA: [(&str, &str, &str, bool); 8] = [
 ];
 
 /// The folders of PinballX and PinballY for each entry of MEDIA. A later one only counts for tables that have
-/// nothing in those before it (a picture, when there is no video).
+/// nothing in those before it (a picture, when there is no video; the media of the desktop mode at last).
 const XML_MEDIA: [&[&str]; MEDIA.len()] = [
     &["Wheel Images"],
-    &["Table Videos", "Table Images"],
+    &["Table Videos", "Table Images", "Table Videos Desktop", "Table Images Desktop"],
     &["Backglass Videos", "Backglass Images"],
     &["DMD Videos", "DMD Images"],
     &["Topper Videos", "Topper Images"],
@@ -327,11 +371,38 @@ pub fn media_label(i: usize) -> &'static str {
 }
 
 /// The media files of the media folder of a frontend (Popper: e.g. PinUpMedia\SS with Wheel, PlayField, ...;
-/// PinballX and PinballY: e.g. Media\Visual Pinball with Wheel Images, Table Videos, ...),
-/// for each entry of MEDIA: file name without extension (lower case) -> files
+/// PinballX and PinballY: e.g. Media\Visual Pinball with Wheel Images, Table Videos, ...)
 pub struct MediaIndex {
-    pub by_type: Vec<HashMap<String, Vec<PathBuf>>>,
+    /// For each entry of MEDIA the folders with such media, the preferred one first
+    by_type: Vec<Vec<MediaFolder>>,
     pub files: usize,
+}
+
+#[derive(Default)]
+struct MediaFolder {
+    /// File name without extension (lower case) -> files
+    files: HashMap<String, Vec<PathBuf>>,
+    /// Title -> the year in the file name, and the name as in 'files'
+    titles: HashMap<String, Vec<(Option<String>, String)>>,
+}
+
+impl MediaIndex {
+    /// The files of entry 'i' of MEDIA that have one of the names 'keys' (lower case), else those of 'title'
+    pub fn find(&self, i: usize, keys: &[String], title: Option<&Title>) -> Vec<&PathBuf> {
+        for folder in self.by_type.get(i).into_iter().flatten() {
+            let mut found: Vec<&PathBuf> = keys.iter().filter_map(|k| folder.files.get(k)).flatten().collect();
+            if let Some(t) = title.filter(|_| found.is_empty()) {
+                let mut names: Vec<_> = folder.titles.get(&t.key).into_iter().flatten().filter(|(year, _)| t.fits(year)).collect();
+                // the same year is better than none
+                names.sort_by_key(|(year, name)| (year.is_none(), name));
+                found = names.first().and_then(|(_, name)| folder.files.get(name)).into_iter().flatten().collect();
+            }
+            if !found.is_empty() {
+                return found;
+            }
+        }
+        Vec::new()
+    }
 }
 
 pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
@@ -340,31 +411,37 @@ pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
     }
     let (mut by_type, mut folders, mut files) = (Vec::new(), 0, 0);
     for ((popper, ..), xml) in MEDIA.iter().zip(XML_MEDIA) {
-        let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        let mut list = Vec::new();
         for name in std::iter::once(popper).chain(xml) {
             let Ok(rd) = std::fs::read_dir(dir.join(name)) else { continue };
             // the folder above this one can be there for any folder, so it proves nothing
             if !name.starts_with("..") {
                 folders += 1;
             }
-            let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
+            let mut folder = MediaFolder::default();
             for e in rd.flatten() {
                 if !e.file_type().is_ok_and(|t| t.is_file()) {
                     continue;
                 }
                 let p = e.path();
-                let Some(stem) = p.file_stem() else { continue };
-                found.entry(stem.to_string_lossy().to_lowercase()).or_default().push(p);
+                let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()) else { continue };
+                // PinballX: notes ("About this folder.txt"), links to videos in the net, the media of the system itself
+                if name != popper && (stem == "- system -" || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("url"))) {
+                    continue;
+                }
+                files += 1;
+                let paths = folder.files.entry(stem.clone()).or_default();
+                if paths.is_empty() {
+                    if let Some(t) = Title::new(&stem) {
+                        folder.titles.entry(t.key).or_default().push((t.year, stem));
+                    }
+                }
+                paths.push(p);
             }
-            for (stem, paths) in found {
-                map.entry(stem).or_insert(paths);
-            }
+            folder.files.values_mut().for_each(|v| v.sort());
+            list.push(folder);
         }
-        for v in map.values_mut() {
-            v.sort();
-            files += v.len();
-        }
-        by_type.push(map);
+        by_type.push(list);
     }
     if folders == 0 {
         return Err(tr!("no media folders (Popper: Wheel, PlayField ...; PinballX: Wheel Images, Table Videos ...) found", "keine Medien-Ordner (Popper: Wheel, PlayField ...; PinballX: Wheel Images, Table Videos ...) gefunden").into());

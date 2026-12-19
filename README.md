@@ -35,7 +35,7 @@ the source or the target folder is not entered yet. Every change works at once; 
 | **Target-Table-Folder** | The new tables folder of VPX 10.9; each table gets a subfolder here |
 | **VPX Exe** | VPinballX of VPX 10.9, used to start tables by double click |
 | **Frontend database** | The table list of your frontend with the display names, ROM names and media names. **Popper:** `PUPDatabase.db`. **PinballX / PinballY:** the XML file of the system, e.g. `Databases\Visual Pinball\Visual Pinball.xml`; other XML files in its folder are read too |
-| **Frontend media** | **Popper:** the folder with `Wheel`, `PlayField`, `BackGlass`, … (e.g. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** the folder with `Wheel Images`, `Table Videos`, `Backglass Videos`, … (e.g. `Media\Visual Pinball`). If a table has a picture but no video there, the picture is copied |
+| **Frontend media** | **Popper:** the folder with `Wheel`, `PlayField`, `BackGlass`, … (e.g. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** the folder with `Wheel Images`, `Table Videos`, `Backglass Videos`, … (e.g. `Media\Visual Pinball`). If a table has a picture but no video there, the picture is copied. Media whose names are only alike are found too, e.g. `Big Game.png` for `Big Game (Stern 1980)` |
 | **PinMAME folder** | The folder with `roms`, `nvram`, `altsound`, `altcolor` and `VPMAlias.txt`. Leave it empty to use `VPinMAME` beside the VPX exe |
 | **PuP videos** | Popper's `PUPVideos` folder with the PuP packs |
 
