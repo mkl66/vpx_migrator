@@ -2307,6 +2307,15 @@ mod tests {
         assert_eq!(rels(&p), ["Dr. Dude (Bally 1990).vpx", "pinmame/roms/antar.zip", "pinmame/roms/antar2.zip"]);
         assert!(p.missing.is_empty());
 
+        // a full set PinMAME does not know by its name is copied with the name of the ROM
+        w(roms.join("sc_18.zip"), &romsets::tests::zip(&[0x1103f976, 0x4d5d5626, 0x2edf3aa8, 0x99e318e7, 0x9c8a23eb]));
+        let cracker = Game { rom: "sc_18n11".into(), ..game.clone() };
+        let pm = scan::scan_pinmame(&d.join("vpx/VPinMAME")).unwrap();
+        let p = plan::plan(t, &t.stem, true, plan::Sources { game: Some(&cracker), pinmame: Some(&pm), ..Default::default() }, &o);
+        assert_eq!(rels(&p), ["Dr. Dude (Bally 1990).vpx", "pinmame/roms/sc_18n11.zip"]);
+        assert!(p.items.iter().any(|(_, i)| i.src.ends_with("sc_18.zip")));
+        assert!(p.missing.is_empty() && p.notes.len() == 1, "{:?} {:?}", p.missing, p.notes);
+
         // an alias whose ROM is not there
         let game = Game { rom: "nix".into(), ..game };
         let mut pm2 = scan::scan_pinmame(&d.join("vpx/VPinMAME")).unwrap();
@@ -2472,7 +2481,7 @@ mod tests {
         assert!(p.count(plan::Kind::Media) >= 3);
     }
 
-    /// Statistics over the real collection: the split ROMs and their bases (run with --ignored)
+    /// Statistics over the real collection: the ROMs in split and full sets (run with --ignored)
     #[test]
     #[ignore]
     fn survey_split_roms() {
@@ -2483,12 +2492,12 @@ mod tests {
         let mut n = 0;
         for t in &scan::scan_source(Path::new(r"P:\VisualPinball\Tables\SS")).unwrap() {
             let Some(rom) = games.get(&t.stem.to_lowercase()).and_then(|g| pm.rom_found(&g.rom)) else { continue };
-            if let Some(b) = pm.bases.get(&rom.to_lowercase()) {
+            if let Some(z) = pm.zips.get(&rom.to_lowercase()) {
                 n += 1;
-                eprintln!("  {}: {rom} + {:?}{}", t.stem, b.found, if b.missing.is_empty() { String::new() } else { format!("  MISSING {:?}", b.missing) });
+                eprintln!("  {}: {rom}: {:?}{}", t.stem, z.files, if z.missing.is_empty() { String::new() } else { format!("  MISSING {:?}", z.missing) });
             }
         }
-        eprintln!("  {n} tables with a split ROM");
+        eprintln!("  {n} tables with a split or full set");
     }
 
     /// Statistics over the real collection: which tables need an alias (run with --ignored)

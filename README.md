@@ -124,11 +124,16 @@ is new. A **double click** on the table, or the button **"Migrate news (n)"**, c
 While copying, you see the progress and a **Cancel** button. A cancelled table leaves no half-copied files behind.
 The log lists every step: what was copied, skipped or missing.
 
-## Split ROM sets
+## Split and full ROM sets
 
 The zip of a ROM variant often has only the files that differ from the base ROM: `antar2.zip` also needs `antar.zip`.
 The migrator knows the ROM sets of PinMAME and looks into the zip. If files are missing that are in the base ROM, the
 base ROM is copied too. If it is not there, the tooltip and the log say so.
+
+A full set has the files of several variants in one zip, e.g. `sc_18.zip` for Safe Cracker. PinMAME only looks for a
+zip with the name of the ROM or of its base. So if `sc_18n11.zip` is missing or incomplete and `sc_18.zip` has all its
+files, the migrator copies it as `sc_18n11.zip`. It finds such a zip by its contents, whatever its name is. If the zip
+of the base ROM already has all files, only that is copied.
 
 ## ROM aliases
 
@@ -168,7 +173,7 @@ Table Name (Manufacturer Year)/
     Table Name (Manufacturer Year).vpx        the table (keeps its file name)
     <table file>.ini / .vbs                   named after the table file
     <folder>.directb2s / .info                named after the folder (main table)
-    pinmame/roms/<rom>.zip                    for a split set also the base ROM
+    pinmame/roms/<rom>.zip                    see "Split and full ROM sets"
     pinmame/alias.txt                         only if the ROM name is an alias
     pinmame/nvram/<rom>.nv
     pinmame/altcolor/<rom>/                   PinMAME colorization (pin2dmd .pal/.vni/.pac)

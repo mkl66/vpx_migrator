@@ -1,7 +1,12 @@
-//! Split ROM sets: the zip of a variant (antar2) often has only the files that differ from its base (antar), and
-//! PinMAME reads the others from the zip of the base. Some boards also have files that several games share (gts80s).
-//! 'assets/romsets.txt' is made from the game list of PinMAME. It has a line for each set with a base: its name, its
-//! base, and the checksums (CRC32) of those of its files that a base has too.
+//! The ROM sets of PinMAME, and which zips of a collection have their files.
+//!
+//! - Split sets: the zip of a variant (antar2) often has only the files that differ from its base (antar), and PinMAME
+//!   reads the others from the zip of the base. Some boards also have files that several games share (gts80s).
+//! - Full sets: a zip with the files of many variants (sc_18). PinMAME only looks into zips with the name of the set or
+//!   of its bases, so such a zip has to be copied with the name of the set (sc_18n11).
+//!
+//! 'assets/romsets.txt' is made from the game list of PinMAME. It has a line for each set: its name, its base, and the
+//! checksums (CRC32) of all its files.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -9,9 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 struct Set {
-    base: &'static str,
-    /// The checksums of the files a base has too
-    shared: Vec<u32>,
+    base: Option<&'static str>,
+    files: Vec<u32>,
 }
 
 fn sets() -> &'static HashMap<&'static str, Set> {
@@ -22,52 +26,76 @@ fn sets() -> &'static HashMap<&'static str, Set> {
             .filter_map(|l| {
                 let mut words = l.split_ascii_whitespace();
                 let (name, base) = (words.next()?, words.next()?);
-                Some((name, Set { base, shared: words.filter_map(|w| u32::from_str_radix(w, 16).ok()).collect() }))
+                Some((name, Set { base: Some(base).filter(|b| *b != "-"), files: words.filter_map(|w| u32::from_str_radix(w, 16).ok()).collect() }))
             })
             .collect()
     })
 }
 
-/// The base sets a ROM needs
+/// The zips a ROM needs, if that is not just the zip with its name
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Bases {
-    /// Those that are there
-    pub found: Vec<String>,
-    /// Those that are not there
+pub struct Zips {
+    /// The zips to copy: the name in the collection, and the name PinMAME looks for
+    pub files: Vec<(String, String)>,
+    /// Base sets with files the ROM needs that are not there
     pub missing: Vec<String>,
 }
 
-/// The base sets that the zip of 'rom' (lower case) needs because it lacks files they have.
-/// 'zip' gives the zip of a set, if it is there.
-pub fn bases(rom: &str, zip: impl Fn(&str) -> Option<PathBuf>) -> Bases {
-    let mut out = Bases::default();
-    let Some(mut set) = sets().get(rom) else { return out };
-    let Some(own) = zip(rom).and_then(|z| checksums(&z)) else { return out };
-    let mut lacking: HashSet<u32> = set.shared.iter().copied().filter(|c| !own.contains(c)).collect();
-    // a base can have a base too
-    for _ in 0..8 {
-        if lacking.is_empty() {
-            break;
-        }
-        match zip(set.base) {
-            Some(z) => {
-                let there = checksums(&z).unwrap_or_default();
-                let before = lacking.len();
-                lacking.retain(|c| !there.contains(c));
-                if lacking.len() < before {
-                    out.found.push(set.base.to_string());
-                }
-            }
-            None => out.missing.push(set.base.to_string()),
-        }
-        match sets().get(set.base) {
-            Some(s) => set = s,
-            None => break,
+/// Finds the zips for all sets of PinMAME in a folder with the zips 'names' (lower case, without .zip).
+/// Sets that are there as a single zip with their own name, or not at all, are not in the result.
+pub fn find(names: &HashSet<String>, zip: impl Fn(&str) -> PathBuf) -> HashMap<String, Zips> {
+    let there: HashMap<&str, HashSet<u32>> = names.iter().filter_map(|n| Some((n.as_str(), checksums(&zip(n))?))).collect();
+    let mut with: HashMap<u32, Vec<&str>> = HashMap::new();
+    for (n, files) in &there {
+        for c in files {
+            with.entry(*c).or_default().push(n);
         }
     }
-    // everything was found in the others
-    if lacking.is_empty() {
-        out.missing.clear();
+    let mut out = HashMap::new();
+    for (&rom, set) in sets() {
+        let own = there.get(rom);
+        if own.is_none() && names.contains(rom) {
+            continue; // not readable
+        }
+        let mut lacking: HashSet<u32> = set.files.iter().copied().filter(|c| own.is_none_or(|o| !o.contains(c))).collect();
+        if lacking.is_empty() {
+            continue;
+        }
+        let mut z = Zips::default();
+        if own.is_some() {
+            z.files.push((rom.into(), rom.into()));
+        }
+        // a base can have a base too
+        let mut base = set.base;
+        for _ in 0..8 {
+            let Some(b) = base.filter(|_| !lacking.is_empty()) else { break };
+            if let Some(files) = there.get(b) {
+                let before = lacking.len();
+                lacking.retain(|c| !files.contains(c));
+                if lacking.len() < before {
+                    z.files.push((b.into(), b.into()));
+                }
+            } else if !names.contains(b) {
+                z.missing.push(b.into());
+            }
+            base = sets().get(b).and_then(|s| s.base);
+        }
+        z.missing.retain(|b| sets().get(b.as_str()).is_some_and(|s| s.files.iter().any(|c| lacking.contains(c))));
+        if !lacking.is_empty() {
+            // a full set with another name; it replaces the own zip only if that has nothing else (a patched ROM)
+            let full = with.get(&set.files[0]).into_iter().flatten().filter(|n| {
+                let files = &there[**n];
+                set.files.iter().all(|c| files.contains(c)) && own.is_none_or(|o| o.is_subset(files))
+            });
+            match full.min_by_key(|n| (there[**n].len(), **n)) {
+                Some(n) => z = Zips { files: vec![(n.to_string(), rom.into())], missing: Vec::new() },
+                None if own.is_none() => continue,
+                None => {}
+            }
+        }
+        if z.files.len() > 1 || !z.missing.is_empty() || z.files.iter().any(|(from, _)| from != rom) {
+            out.insert(rom.to_string(), z);
+        }
     }
     out
 }
@@ -130,30 +158,49 @@ pub mod tests {
     }
 
     #[test]
-    fn split_sets() {
-        assert!(sets().len() > 1500);
-        assert_eq!(sets()["antar2"].base, "antar");
-        assert_eq!(sets()["antar2"].shared, [0x2c954f1a, 0xf6207f77]);
+    fn split_and_full_sets() {
+        assert!(sets().len() > 3000);
+        assert_eq!(sets()["antar2"].base, Some("antar"));
+        assert_eq!(sets()["antar"].base, None);
         let d = std::env::temp_dir().join(format!("vpx_migrator_test_romsets_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let w = |n: &str, data: &[u8]| std::fs::write(d.join(format!("{n}.zip")), data).unwrap();
-        let find = |n: &str| Some(d.join(format!("{n}.zip"))).filter(|p| p.exists());
-        let b = |found: &[&str], missing: &[&str]| Bases { found: found.iter().map(|s| s.to_string()).collect(), missing: missing.iter().map(|s| s.to_string()).collect() };
-        assert_eq!(bases("antar2", find), b(&[], &[]));
+        // the zips for 'rom' in a folder with these zips
+        let look = |rom: &str, zips: &[(&str, &[u32])]| {
+            for (n, crcs) in zips {
+                std::fs::write(d.join(format!("{n}.zip")), zip(crcs)).unwrap();
+            }
+            let names = zips.iter().map(|(n, _)| n.to_string()).collect();
+            find(&names, |n| d.join(format!("{n}.zip"))).remove(rom)
+        };
+        let z = |files: &[(&str, &str)], missing: &[&str]| {
+            Some(Zips { files: files.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), missing: missing.iter().map(|s| s.to_string()).collect() })
+        };
+        let antar: (&str, &[u32]) = ("antar", &[0xa6ce5667, 0xf6207f77, 0x2c954f1a, 0x6474b17f]);
+        let split: (&str, &[u32]) = ("antar2", &[0x520eb401, 0x17ad38bf]);
         // split, without and with the base
-        w("antar2", &zip(&[0x520eb401, 0x17ad38bf]));
-        assert_eq!(bases("antar2", find), b(&[], &["antar"]));
-        w("antar", &zip(&[0xa6ce5667, 0xf6207f77, 0x2c954f1a, 0x6474b17f]));
-        assert_eq!(bases("antar2", find), b(&["antar"], &[]));
-        assert_eq!(bases("antar", find), b(&[], &[]));
+        assert_eq!(look("antar2", &[split]), z(&[("antar2", "antar2")], &["antar"]));
+        assert_eq!(look("antar2", &[split, antar]), z(&[("antar2", "antar2"), ("antar", "antar")], &[]));
+        assert_eq!(look("antar", &[split, antar]), None);
+        // the base alone is not enough
+        assert_eq!(look("antar2", &[antar]), None);
         // complete: the base is not needed
-        w("antar2", &zip(&[0x520eb401, 0x17ad38bf, 0xf6207f77, 0x2c954f1a]));
-        assert_eq!(bases("antar2", find), b(&[], &[]));
+        assert_eq!(look("antar2", &[("antar2", &[0x520eb401, 0x17ad38bf, 0xf6207f77, 0x2c954f1a]), antar]), None);
+        // everything is in the zip of the base
+        let merged: (&str, &[u32]) = ("antar", &[0xa6ce5667, 0xf6207f77, 0x2c954f1a, 0x6474b17f, 0x520eb401, 0x17ad38bf]);
+        assert_eq!(look("antar2", &[merged]), z(&[("antar", "antar")], &[]));
+        // a full set with a name PinMAME does not know is copied with the name of the ROM
+        let full: (&str, &[u32]) = ("sc_18", &[0x1103f976, 0xaeb4b669, 0x4d5d5626, 0x2edf3aa8, 0x99e318e7, 0x9c8a23eb, 0x20e14c63]);
+        assert_eq!(look("sc_18n11", &[full]), z(&[("sc_18", "sc_18n11")], &[]));
+        assert_eq!(look("sc_18s11", &[full]), z(&[("sc_18", "sc_18s11")], &[]));
+        assert_eq!(look("sc_18ns2", &[full]), None);
+        // also in place of an incomplete zip, but not if that has a file of its own
+        assert_eq!(look("sc_18n11", &[full, ("sc_18n11", &[0x4d5d5626])]), z(&[("sc_18", "sc_18n11")], &[]));
+        assert_eq!(look("sc_18n11", &[full, ("sc_18n11", &[0x12345678])]), z(&[("sc_18n11", "sc_18n11")], &["sc_18s11"]));
         // not a zip
-        w("antar2", b"broken");
-        assert_eq!(bases("antar2", find), b(&[], &[]));
+        std::fs::write(d.join("antar2.zip"), b"broken").unwrap();
         assert_eq!(checksums(&d.join("antar2.zip")), None);
+        assert_eq!(find(&["antar2".to_string()].into(), |n| d.join(format!("{n}.zip"))), HashMap::new());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

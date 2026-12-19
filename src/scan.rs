@@ -500,8 +500,8 @@ pub struct PinMame {
     pub altcolor: HashMap<String, (String, bool)>,
     /// ROM aliases of VPMAlias.txt: alias (lower case) -> the ROM PinMAME runs instead
     pub aliases: HashMap<String, String>,
-    /// The base sets of split ROMs: ROM (lower case) -> the sets its zip needs too
-    pub bases: HashMap<String, crate::romsets::Bases>,
+    /// ROMs (lower case) that need other zips than the one with their name: split and full sets
+    pub zips: HashMap<String, crate::romsets::Zips>,
 }
 
 impl PinMame {
@@ -521,9 +521,19 @@ impl PinMame {
         let real = self.resolve(rom);
         if real.eq_ignore_ascii_case(rom) { vec![rom.to_string()] } else { vec![real, rom.to_string()] }
     }
-    /// The name of the ROM zip of 'rom' that is in the roms folder (over its alias if it has one)
+    /// The name of 'rom' (over its alias if it has one) whose files are in the roms folder, in its own or in other zips
     pub fn rom_found(&self, rom: &str) -> Option<String> {
-        self.rom_names(rom).into_iter().find(|n| self.roms.contains(&n.to_lowercase()))
+        self.rom_names(rom).into_iter().find(|n| {
+            let n = n.to_lowercase();
+            self.roms.contains(&n) || self.zips.contains_key(&n)
+        })
+    }
+    /// The zips to copy for the ROM 'name' of 'rom_found': the file, and its name in the target
+    pub fn rom_zips(&self, name: &str) -> Vec<(PathBuf, String)> {
+        match self.zips.get(&name.to_lowercase()) {
+            Some(z) => z.files.iter().filter_map(|(from, to)| Some((self.rom_file(from)?, if to.eq_ignore_ascii_case(name) { name.to_string() } else { to.clone() }))).collect(),
+            None => self.rom_file(name).map(|f| (f, name.to_string())).into_iter().collect(),
+        }
     }
     pub fn rom_file(&self, rom: &str) -> Option<PathBuf> {
         Some(self.roms_dir.as_ref()?.join(format!("{rom}.zip")))
@@ -580,9 +590,8 @@ pub fn scan_pinmame(dir: &Path) -> Result<PinMame, String> {
         })
         .collect();
     let aliases = alias_file(dir).and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse_aliases(&t)).unwrap_or_default();
-    let zip = |n: &str| roms.contains(n).then(|| roms_dir.as_ref().map(|d| d.join(format!("{n}.zip")))).flatten();
-    let bases = roms.iter().map(|r| (r.clone(), crate::romsets::bases(r, zip))).filter(|(_, b)| *b != Default::default()).collect();
-    Ok(PinMame { dir: dir.to_path_buf(), roms_dir, nvram_dir, altsound_dir, altcolor_dir, roms, nvrams, altsound, altcolor, aliases, bases })
+    let zips = roms_dir.as_ref().map(|d| crate::romsets::find(&roms, |n| d.join(format!("{n}.zip")))).unwrap_or_default();
+    Ok(PinMame { dir: dir.to_path_buf(), roms_dir, nvram_dir, altsound_dir, altcolor_dir, roms, nvrams, altsound, altcolor, aliases, zips })
 }
 
 /// VPMAlias.txt in the PinMAME folder, in any case of letters

@@ -220,20 +220,19 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
                     }
                 }
                 if o.rom {
-                    match pm.rom_found(rom).and_then(|n| pm.rom_file(&n).map(|f| (n, f))) {
-                        Some((n, f)) => {
-                            let roms = PathBuf::from("pinmame").join("roms");
-                            add(Kind::Rom, f, roms.join(format!("{n}.zip")));
-                            // a split set: the other files are in the zip of its base
-                            if let Some(b) = pm.bases.get(&n.to_lowercase()) {
-                                for base in &b.found {
-                                    if let Some(f) = pm.rom_file(base) {
-                                        add(Kind::Rom, f, roms.join(format!("{base}.zip")));
-                                    }
+                    match pm.rom_found(rom) {
+                        Some(n) => {
+                            for (f, to) in pm.rom_zips(&n) {
+                                // a full set is copied with the name of the ROM: PinMAME does not find it otherwise
+                                let from = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                                if !from.eq_ignore_ascii_case(&to) {
+                                    notes.push(trf!("ROM {to}.zip is made from the full set {from}.zip", "ROM {to}.zip entsteht aus dem vollständigen Set {from}.zip"));
                                 }
-                                for base in &b.missing {
-                                    missing.push(trf!("base ROM {base}.zip not found (needed by {n}.zip)", "Basis-ROM {base}.zip nicht gefunden ({n}.zip braucht es)"));
-                                }
+                                add(Kind::Rom, f, PathBuf::from("pinmame").join("roms").join(format!("{to}.zip")));
+                            }
+                            // a split set without its base
+                            for base in pm.zips.get(&n.to_lowercase()).into_iter().flat_map(|z| &z.missing) {
+                                missing.push(trf!("base ROM {base}.zip not found (needed by {n}.zip)", "Basis-ROM {base}.zip nicht gefunden ({n}.zip braucht es)"));
                             }
                         }
                         None if names.len() > 1 => missing.push(trf!("ROM {real}.zip (alias {rom}) not found", "ROM {real}.zip (Alias {rom}) nicht gefunden")),

@@ -127,11 +127,16 @@ Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün** (ei
 Während des Kopierens siehst du den Fortschritt und einen Knopf **Abbrechen**. Ein abgebrochener Tisch hinterlässt
 keine halb kopierten Dateien. Das Protokoll nennt jeden Schritt: was kopiert, übersprungen oder nicht gefunden wurde.
 
-## Gesplittete ROM-Sets
+## Gesplittete und vollständige ROM-Sets
 
 Das ZIP einer ROM-Variante enthält oft nur die Dateien, die vom Basis-ROM abweichen: `antar2.zip` braucht auch
 `antar.zip`. Der Migrator kennt die ROM-Sets von PinMAME und sieht in das ZIP hinein. Fehlen dort Dateien, die im
 Basis-ROM stecken, kopiert er das Basis-ROM mit. Ist es nicht da, steht das im Tooltip und im Protokoll.
+
+Ein vollständiges Set hat die Dateien mehrerer Varianten in einem ZIP, z. B. `sc_18.zip` für Safe Cracker. PinMAME sucht
+aber nur ein ZIP mit dem Namen des ROMs oder seines Basis-ROMs. Fehlt `sc_18n11.zip` oder ist es unvollständig, und
+`sc_18.zip` enthält alle nötigen Dateien, kopiert der Migrator es deshalb als `sc_18n11.zip`. Er erkennt so ein ZIP am
+Inhalt, egal wie es heißt. Hat schon das ZIP des Basis-ROMs alle Dateien, wird nur dieses kopiert.
 
 ## ROM-Aliase
 
@@ -171,7 +176,7 @@ Tischname (Hersteller Jahr)/
     Tischname (Hersteller Jahr).vpx           der Tisch (behält seinen Dateinamen)
     <Tischdatei>.ini / .vbs                   nach der Tischdatei benannt
     <Folder>.directb2s / .info                nach dem Folder benannt (Haupttisch)
-    pinmame/roms/<rom>.zip                    bei gesplitteten Sets auch das Basis-ROM
+    pinmame/roms/<rom>.zip                    siehe „Gesplittete und vollständige ROM-Sets“
     pinmame/alias.txt                         nur wenn der ROM-Name ein Alias ist
     pinmame/nvram/<rom>.nv
     pinmame/altcolor/<rom>/                   PinMAME-Colorization (pin2dmd .pal/.vni/.pac)
