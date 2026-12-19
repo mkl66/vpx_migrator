@@ -34,8 +34,8 @@ solange Quell- oder Zielordner noch fehlen. Jede Änderung wirkt sofort; Escape 
 | **Source-Table-Folder** | Der Ordner der alten Sammlung mit allen `.vpx`-Dateien (z. B. `…\Visual Pinball\Tables`) |
 | **Target-Table-Folder** | Der neue Tische-Ordner von VPX 10.9; jeder Tisch bekommt hier einen Unterordner |
 | **VPX Exe** | VPinballX von VPX 10.9, zum Starten von Tischen per Doppelklick |
-| **Frontend-Datenbank** | Die Tischliste deines Frontends mit Anzeigenamen, ROM-Namen und Mediennamen. **Popper:** `PUPDatabase.db`. **PinballX / PinballY:** die XML-Datei des Systems, z. B. `Databases\Visual Pinball\Visual Pinball.xml`; weitere XML-Dateien in ihrem Ordner werden mitgelesen |
-| **Frontend-Medien** | **Popper:** der Ordner mit `Wheel`, `PlayField`, `BackGlass`, … (z. B. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** der Ordner mit `Wheel Images`, `Table Videos`, `Backglass Videos`, … (z. B. `Media\Visual Pinball`). Hat ein Tisch dort ein Bild, aber kein Video, wird das Bild kopiert. Auch ähnlich benannte Medien werden gefunden, z. B. `Big Game.png` für `Big Game (Stern 1980)` |
+| **Frontend-Datenbank** | Die Tischliste deines Frontends mit Anzeigenamen, ROM-Namen und Mediennamen. **Popper:** `PUPDatabase.db`. **PinballX / PinballY:** die XML-Datei des Systems, z. B. `Databases\Visual Pinball\Visual Pinball.xml` (PinballY: meist `Visual Pinball X`); weitere XML-Dateien in ihrem Ordner werden mitgelesen |
+| **Frontend-Medien** | **Popper:** der Ordner mit `Wheel`, `PlayField`, `BackGlass`, … (z. B. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** der Ordner mit `Wheel Images`, `Table Videos`, `Backglass Videos`, … (z. B. `Media\Visual Pinball`, PinballY: meist `Media\Visual Pinball X`). Hat ein Tisch dort ein Bild, aber kein Video, wird das Bild kopiert. Auch ähnlich benannte Medien werden gefunden, z. B. `Big Game.png` für `Big Game (Stern 1980)` |
 | **PinMAME-Ordner** | Der Ordner mit `roms`, `nvram`, `altsound`, `altcolor` und `VPMAlias.txt`. Leer lassen, um `VPinMAME` neben der VPX-Exe zu nehmen |
 | **PuP-Videos** | Poppers Ordner `PUPVideos` mit den PuP-Packs |
 

@@ -239,18 +239,32 @@ fn read_xml(db: &Path) -> Result<HashMap<String, Game>, String> {
         let field = |name: &str| node.children().find(|n| n.tag_name().name().eq_ignore_ascii_case(name)).and_then(|n| n.text()).unwrap_or_default().trim().to_string();
         let file = node.attributes().find(|a| a.name().eq_ignore_ascii_case("name")).map(|a| a.value().trim()).unwrap_or_default();
         if !file.is_empty() {
-            let display = field("description");
-            let mut title = Title::new(&display);
+            // the description is the name of the media; PinballY adds a <title> if that is not "Title (Maker Year)"
+            let description = field("description");
+            let display = match field("title") {
+                t if t.is_empty() => description.clone(),
+                t => match [field("manufacturer"), field("year")].iter().filter(|s| !s.is_empty() && *s != "0").cloned().collect::<Vec<_>>().join(" ") {
+                    s if s.is_empty() => t,
+                    s => format!("{t} ({s})"),
+                },
+            };
+            let mut title = Title::new(&description);
             if let Some(t) = title.as_mut().filter(|t| t.year.is_none()) {
                 t.year = Some(field("year")).filter(|y| !y.is_empty());
             }
-            games.entry(table_key(file)).or_insert(Game { name: media_name(&display), rom: field("rom"), display, title });
+            games.entry(table_key(file)).or_insert(Game { name: media_name(&description), rom: field("rom"), display, title });
         }
     }
     Ok(games)
 }
 
-/// The text of an XML file: UTF-8, UTF-16 with a byte order mark, else Windows-1252 (as old tools write it)
+/// The characters 0x80 to 0x9f of Windows-1252; the others are the same as in Latin-1
+const WINDOWS_1252: [char; 32] = [
+    '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', //
+    '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+];
+
+/// The text of an XML file: UTF-8, UTF-16 with a byte order mark, else Windows-1252 (as PinballY and old tools write it)
 fn decode(bytes: &[u8]) -> String {
     let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect::<Vec<_>>());
     match bytes {
@@ -259,17 +273,11 @@ fn decode(bytes: &[u8]) -> String {
         [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
         _ => match std::str::from_utf8(bytes) {
             Ok(s) => s.into(),
-            // 0x80 to 0x9f are Latin-1 control characters, in Windows-1252 only the quotes and dashes matter here
             Err(_) => bytes
                 .iter()
-                .map(|b| match b {
-                    0x91 => '‘',
-                    0x92 => '’',
-                    0x93 => '“',
-                    0x94 => '”',
-                    0x96 => '–',
-                    0x97 => '—',
-                    b => *b as char,
+                .map(|&b| match b {
+                    0x80..=0x9f => WINDOWS_1252[b as usize - 0x80],
+                    b => b as char,
                 })
                 .collect(),
         },
@@ -296,11 +304,10 @@ fn media_name(description: &str) -> String {
         .filter_map(|c| match c {
             '<' => Some('('),
             '>' => Some(')'),
-            ':' | '|' => Some(';'),
+            '/' | '|' | '\\' => Some(';'),
             '*' => Some('+'),
             '"' => Some('\''),
-            '\\' => Some(';'),
-            '/' | '?' => None,
+            ':' | '?' => None,
             c => Some(c),
         })
         .collect::<String>()
@@ -308,9 +315,9 @@ fn media_name(description: &str) -> String {
         .to_string()
 }
 
-/// The key of a game: its file name without .vpx, lower case
+/// The key of a game: its file name without .vpx, lower case. The database can also have a path (PinballY)
 fn table_key(file: &str) -> String {
-    let file = file.to_lowercase();
+    let file = file.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase();
     file.strip_suffix(".vpx").map(str::to_string).unwrap_or(file)
 }
 

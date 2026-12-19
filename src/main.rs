@@ -2351,7 +2351,7 @@ mod tests {
         let tz = &games["tz_v2"];
         assert_eq!((tz.name.as_str(), tz.display.as_str(), tz.rom.as_str()), ("Twilight Zone (Bally 1993)", "Twilight Zone (Bally 1993)", "tz_94h"));
         let rock = &games["rock & bär"];
-        assert_eq!((rock.name.as_str(), rock.display.as_str(), rock.rom.as_str()), ("Rock & Bär; 'Live' 12", "Rock & Bär: \"Live\" 1/2?", ""));
+        assert_eq!((rock.name.as_str(), rock.display.as_str(), rock.rom.as_str()), ("Rock & Bär 'Live' 1;2", "Rock & Bär: \"Live\" 1/2?", ""));
         assert_eq!(games["mine"].name, "Mine (Ich 2020)");
         assert!(scan::read_games(&d.join("Databases/Visual Pinball/broken.xml")).is_err());
         assert!(scan::read_games(&d.join("Databases/other/config.xml")).is_err());
@@ -2384,6 +2384,44 @@ mod tests {
         assert_eq!(medias.len(), 5);
         assert!(plan::wheel(&tables[0], Some(tz), Some(&media)).is_some());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What PinballY writes: no XML header, the characters of Windows, short media names with a title, paths
+    #[test]
+    fn pinbally() {
+        let d = temp("pinbally");
+        let game = |file: &str, fields: &str| [b"\t<game name=\"", file.as_bytes(), b"\">\r\n", fields.as_bytes(), b"\r\n\t</game>\r\n"].concat();
+        let mut xml = b"<menu>\r\n".to_vec();
+        xml.extend(game("Ogre VPW 1.0", "<ipdbid>og1</ipdbid><description>ogre</description><type></type><rom></rom><manufacturer>VPW</manufacturer><year>2008</year><rating>0</rating><title>@</title>"));
+        xml.extend(game("Sub\\Bot.vpx_Mod.vpx", "<description>AC/DC: Bot?</description><rom>bot_l1</rom><manufacturer>Maker</manufacturer><year>0</year><title>Bot &amp; Co</title><enabled>False</enabled>"));
+        xml.extend(game("C:\\Tables\\plain.vpx", "<description>Plain (Bally 1990)</description><manufacturer>Midway</manufacturer><year>1990</year>"));
+        xml.extend(b"</menu>\r\n\r\n");
+        // "Ogre(TM) 2" with the one byte 0x99 of Windows-1252, which is not UTF-8
+        let at = xml.iter().position(|b| *b == b'@').unwrap();
+        xml.splice(at..=at, *b"Ogre\x99 2");
+        let db = d.join("Visual Pinball X.xml");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(&db, xml).unwrap();
+        let games = scan::read_games(&db).unwrap();
+        assert_eq!(games.len(), 3);
+        let g = |file: &str| (games[file].name.as_str(), games[file].display.as_str(), games[file].rom.as_str());
+        assert_eq!(g("ogre vpw 1.0"), ("ogre", "Ogre™ 2 (VPW 2008)", ""));
+        assert_eq!(g("bot.vpx_mod"), ("AC;DC Bot", "Bot & Co (Maker)", "bot_l1"));
+        assert_eq!(g("plain"), ("Plain (Bally 1990)", "Plain (Bally 1990)", ""));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// What is read from the XML database VPX_DB of a frontend (run with --ignored)
+    #[test]
+    #[ignore]
+    fn survey_xml_database() {
+        let games = scan::read_games(Path::new(&std::env::var("VPX_DB").unwrap())).unwrap();
+        let mut list: Vec<_> = games.iter().collect();
+        list.sort_by_key(|(file, _)| file.as_str());
+        for (file, g) in &list {
+            eprintln!("  {file} | {} | media {} | {}", g.display, g.name, g.rom);
+        }
+        eprintln!("  {} games, {} with a ROM", list.len(), list.iter().filter(|(_, g)| !g.rom.is_empty()).count());
     }
 
     /// Media whose names are only alike, as PinballX finds them
