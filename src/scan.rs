@@ -1,5 +1,6 @@
 //! Reading the source folder (old layout: all tables in one folder), the target folder
-//! (new layout: one folder per table) and the PinUP Popper database.
+//! (new layout: one folder per table), and the database and media of the frontend:
+//! PinUP Popper (SQLite), PinballX or PinballY (XML).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -147,17 +148,130 @@ pub fn scan_target(dir: &Path) -> Result<Target, String> {
     Ok(Target { folders, vpx_names, pairs })
 }
 
-/// What Popper knows of a table
+/// What the frontend knows of a table
 #[derive(Clone)]
-pub struct PopperGame {
-    /// GameName: the name of its media files
+pub struct Game {
+    /// The name of its media files (Popper: GameName, PinballX and PinballY: the description)
     pub name: String,
     pub display: String,
     pub rom: String,
 }
 
-/// The games of the Popper database, by their file name without .vpx (lower case). Opened read only.
-pub fn read_popper(db: &Path) -> Result<HashMap<String, PopperGame>, String> {
+/// The games of the database of a frontend, by their file name without .vpx (lower case). The content tells which
+/// frontend it is: a SQLite file is Popper's, else it is the XML of PinballX or PinballY. Only read.
+pub fn read_games(db: &Path) -> Result<HashMap<String, Game>, String> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(db).and_then(|f| f.take(16).read_to_end(&mut start)).map_err(|e| format!("{}: {e}", db.display()))?;
+    if !start.starts_with(b"SQLite format 3") && start.iter().any(|b| !b.is_ascii_whitespace()) && db.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
+        read_xml_folder(db)
+    } else {
+        read_popper(db)
+    }
+}
+
+/// The games of an XML file of PinballX or PinballY, and those of the other XML files beside it (a system can have
+/// several lists). What the chosen file says goes first.
+fn read_xml_folder(db: &Path) -> Result<HashMap<String, Game>, String> {
+    let mut games = read_xml(db)?;
+    let mut others: Vec<PathBuf> = db.parent().and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    others.retain(|p| p != db && p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")));
+    others.sort();
+    for p in others {
+        for (stem, game) in read_xml(&p).unwrap_or_default() {
+            games.entry(stem).or_insert(game);
+        }
+    }
+    Ok(games)
+}
+
+/// The games of one XML file: <menu><game name="file"><description>Title (Maker Year)</description><rom>...</rom></game></menu>
+fn read_xml(db: &Path) -> Result<HashMap<String, Game>, String> {
+    let err = |e: String| format!("{}: {e}", db.display());
+    let text = escape_ampersands(&decode(&std::fs::read(db).map_err(|e| err(e.to_string()))?));
+    let doc = roxmltree::Document::parse(&text).map_err(|e| err(e.to_string()))?;
+    let root = doc.root_element();
+    if !root.tag_name().name().eq_ignore_ascii_case("menu") {
+        return Err(err(tr!("not a database of PinballX or PinballY", "keine Datenbank von PinballX oder PinballY").into()));
+    }
+    let mut games = HashMap::new();
+    for node in root.children().filter(|n| n.tag_name().name().eq_ignore_ascii_case("game")) {
+        let field = |name: &str| node.children().find(|n| n.tag_name().name().eq_ignore_ascii_case(name)).and_then(|n| n.text()).unwrap_or_default().trim().to_string();
+        let file = node.attributes().find(|a| a.name().eq_ignore_ascii_case("name")).map(|a| a.value().trim()).unwrap_or_default();
+        if !file.is_empty() {
+            let display = field("description");
+            games.entry(table_key(file)).or_insert(Game { name: media_name(&display), rom: field("rom"), display });
+        }
+    }
+    Ok(games)
+}
+
+/// The text of an XML file: UTF-8, UTF-16 with a byte order mark, else Windows-1252 (as old tools write it)
+fn decode(bytes: &[u8]) -> String {
+    let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect::<Vec<_>>());
+    match bytes {
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => match std::str::from_utf8(bytes) {
+            Ok(s) => s.into(),
+            // 0x80 to 0x9f are Latin-1 control characters, in Windows-1252 only the quotes and dashes matter here
+            Err(_) => bytes
+                .iter()
+                .map(|b| match b {
+                    0x91 => '‘',
+                    0x92 => '’',
+                    0x93 => '“',
+                    0x94 => '”',
+                    0x96 => '–',
+                    0x97 => '—',
+                    b => *b as char,
+                })
+                .collect(),
+        },
+    }
+}
+
+/// Files written by hand often have a bare "&" ("Rock & Roll"), which is not allowed in XML
+fn escape_ampersands(text: &str) -> String {
+    let mut parts = text.split('&');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let entity = part.split_once(';').is_some_and(|(e, _)| matches!(e, "amp" | "lt" | "gt" | "quot" | "apos") || e.strip_prefix('#').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_hexdigit() || c == 'x')));
+        out += if entity { "&" } else { "&amp;" };
+        out += part;
+    }
+    out
+}
+
+/// The name PinballX and PinballY give the media of a game: its description, with the characters replaced that a file
+/// name cannot have (as PinballY does it)
+fn media_name(description: &str) -> String {
+    description
+        .chars()
+        .filter_map(|c| match c {
+            '<' => Some('('),
+            '>' => Some(')'),
+            ':' | '|' => Some(';'),
+            '*' => Some('+'),
+            '"' => Some('\''),
+            '\\' => Some(';'),
+            '/' | '?' => None,
+            c => Some(c),
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The key of a game: its file name without .vpx, lower case
+fn table_key(file: &str) -> String {
+    let file = file.to_lowercase();
+    file.strip_suffix(".vpx").map(str::to_string).unwrap_or(file)
+}
+
+/// The games of the Popper database
+fn read_popper(db: &Path) -> Result<HashMap<String, Game>, String> {
     use rusqlite::{Connection, OpenFlags};
     let err = |e: rusqlite::Error| format!("{}: {e}", db.display());
     let con = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
@@ -168,9 +282,7 @@ pub fn read_popper(db: &Path) -> Result<HashMap<String, PopperGame>, String> {
     let mut games = HashMap::new();
     for (file, display, rom, name) in rows.flatten() {
         let Some(file) = file else { continue };
-        let file = file.trim();
-        let stem = if file.to_lowercase().ends_with(".vpx") { &file[..file.len() - 4] } else { file };
-        games.insert(stem.to_lowercase(), PopperGame { name: name.unwrap_or_default().trim().to_string(), display: display.unwrap_or_default().trim().to_string(), rom: rom.unwrap_or_default().trim().to_string() });
+        games.insert(table_key(file.trim()), Game { name: name.unwrap_or_default().trim().to_string(), display: display.unwrap_or_default().trim().to_string(), rom: rom.unwrap_or_default().trim().to_string() });
     }
     Ok(games)
 }
@@ -182,7 +294,7 @@ pub fn folder_name(stem: &str) -> String {
     if name.is_empty() { "_".into() } else { name.into() }
 }
 
-/// The media types of Popper that can be migrated: Popper's folder, the VPX 10.9 type of medias/(Type) name.ext,
+/// The media types that can be migrated: Popper's folder, the VPX 10.9 type of medias/(Type) name.ext,
 /// the label of the switch and whether it is on by default
 pub const MEDIA: [(&str, &str, &str, bool); 8] = [
     ("Wheel", "Wheel", "Wheel", true),
@@ -195,13 +307,27 @@ pub const MEDIA: [(&str, &str, &str, bool); 8] = [
     ("Loading", "Loading", "Loading-Video", false),
 ];
 
+/// The folders of PinballX and PinballY for each entry of MEDIA. A later one only counts for tables that have
+/// nothing in those before it (a picture, when there is no video).
+const XML_MEDIA: [&[&str]; MEDIA.len()] = [
+    &["Wheel Images"],
+    &["Table Videos", "Table Images"],
+    &["Backglass Videos", "Backglass Images"],
+    &["DMD Videos", "DMD Images"],
+    &["Topper Videos", "Topper Images"],
+    &["Table Audio"],
+    &["Launch Audio"],
+    &["Loading Videos", "../Loading Videos"],
+];
+
 /// The label of entry 'i' of MEDIA in the current language
 pub fn media_label(i: usize) -> &'static str {
     const ENGLISH: [&str; 8] = ["Wheel", "Playfield video", "Backglass video", "DMD video", "Topper", "Audio", "Launch audio", "Loading video"];
     if crate::lang::german() { MEDIA[i].2 } else { ENGLISH[i] }
 }
 
-/// The media files of a Popper media folder (e.g. PinUpMedia\SS with Wheel, PlayField, ...),
+/// The media files of the media folder of a frontend (Popper: e.g. PinUpMedia\SS with Wheel, PlayField, ...;
+/// PinballX and PinballY: e.g. Media\Visual Pinball with Wheel Images, Table Videos, ...),
 /// for each entry of MEDIA: file name without extension (lower case) -> files
 pub struct MediaIndex {
     pub by_type: Vec<HashMap<String, Vec<PathBuf>>>,
@@ -213,27 +339,35 @@ pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
         return Err(trf!("{}: folder not found", "{}: Ordner nicht gefunden", dir.display()));
     }
     let (mut by_type, mut folders, mut files) = (Vec::new(), 0, 0);
-    for (popper, ..) in MEDIA {
+    for ((popper, ..), xml) in MEDIA.iter().zip(XML_MEDIA) {
         let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
-        if let Ok(rd) = std::fs::read_dir(dir.join(popper)) {
-            folders += 1;
+        for name in std::iter::once(popper).chain(xml) {
+            let Ok(rd) = std::fs::read_dir(dir.join(name)) else { continue };
+            // the folder above this one can be there for any folder, so it proves nothing
+            if !name.starts_with("..") {
+                folders += 1;
+            }
+            let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
             for e in rd.flatten() {
                 if !e.file_type().is_ok_and(|t| t.is_file()) {
                     continue;
                 }
                 let p = e.path();
                 let Some(stem) = p.file_stem() else { continue };
-                files += 1;
-                map.entry(stem.to_string_lossy().to_lowercase()).or_default().push(p);
+                found.entry(stem.to_string_lossy().to_lowercase()).or_default().push(p);
+            }
+            for (stem, paths) in found {
+                map.entry(stem).or_insert(paths);
             }
         }
         for v in map.values_mut() {
             v.sort();
+            files += v.len();
         }
         by_type.push(map);
     }
     if folders == 0 {
-        return Err(tr!("no media folders (Wheel, PlayField, BackGlass ...) found", "keine Medien-Ordner (Wheel, PlayField, BackGlass ...) gefunden").into());
+        return Err(tr!("no media folders (Popper: Wheel, PlayField ...; PinballX: Wheel Images, Table Videos ...) found", "keine Medien-Ordner (Popper: Wheel, PlayField ...; PinballX: Wheel Images, Table Videos ...) gefunden").into());
     }
     Ok(MediaIndex { by_type, files })
 }

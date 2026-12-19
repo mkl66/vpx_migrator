@@ -21,7 +21,7 @@
 //! those of its main table; the other tables get theirs named after their table file. VPX looks
 //! for the files of a table first by the name of its table file, then by the name of its folder.
 
-use crate::scan::{MEDIA, MediaIndex, PinMame, PopperGame, PupIndex, SourceTable};
+use crate::scan::{MEDIA, MediaIndex, PinMame, Game, PupIndex, SourceTable};
 use crate::script::ScriptInfo;
 use std::path::PathBuf;
 
@@ -126,7 +126,7 @@ impl Plan {
 /// Where the parts of a table come from (what is not known yet is None)
 #[derive(Clone, Copy, Default)]
 pub struct Sources<'a> {
-    pub game: Option<&'a PopperGame>,
+    pub game: Option<&'a Game>,
     pub script: Option<&'a ScriptInfo>,
     pub media: Option<&'a MediaIndex>,
     pub pinmame: Option<&'a PinMame>,
@@ -134,8 +134,8 @@ pub struct Sources<'a> {
 }
 
 /// The files of table 't' for its folder named 'folder', as its main table ('main') or a side table
-/// The names Popper may give the media of a table: GameName, usually the same as the table file
-fn media_keys(t: &SourceTable, game: Option<&PopperGame>) -> Vec<String> {
+/// The names the frontend may give the media of a table: its own name for them, usually the same as the table file
+fn media_keys(t: &SourceTable, game: Option<&Game>) -> Vec<String> {
     let mut keys = vec![t.stem.to_lowercase()];
     if let Some(g) = game.filter(|g| !g.name.is_empty()) {
         keys.insert(0, g.name.to_lowercase());
@@ -143,8 +143,8 @@ fn media_keys(t: &SourceTable, game: Option<&PopperGame>) -> Vec<String> {
     keys
 }
 
-/// The wheel picture of a table in the Popper media (a picture format, not a video)
-pub fn wheel(t: &SourceTable, game: Option<&PopperGame>, media: Option<&MediaIndex>) -> Option<PathBuf> {
+/// The wheel picture of a table in the frontend media (a picture format, not a video)
+pub fn wheel(t: &SourceTable, game: Option<&Game>, media: Option<&MediaIndex>) -> Option<PathBuf> {
     let wheels = media?.by_type.first()?;
     let picture = |f: &&PathBuf| f.extension().is_some_and(|e| ["png", "apng", "jpg", "jpeg"].contains(&e.to_string_lossy().to_lowercase().as_str()));
     media_keys(t, game).iter().filter_map(|k| wheels.get(k)).flatten().find(picture).cloned()
@@ -195,12 +195,12 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
         missing.push(tr!("no .ini", "keine .ini").into());
     }
 
-    // the ROM: from Popper, else from the script (cGameName)
+    // the ROM: from the frontend, else from the script (cGameName)
     let rom = game.map(|g| g.rom.as_str()).filter(|r| !r.is_empty()).or_else(|| script.and_then(|s| s.rom.as_deref()).filter(|r| !r.is_empty()));
     let pinmame_parts = o.rom || o.nvram || o.altsound || o.altcolor;
     if pinmame_parts {
         match (rom, pinmame) {
-            (None, _) if game.is_none() && script.is_none() => missing.push(tr!("ROM: table not in the Popper database", "ROM: Tisch nicht in der Popper-Datenbank").into()),
+            (None, _) if game.is_none() && script.is_none() => missing.push(tr!("ROM: table not in the frontend database", "ROM: Tisch nicht in der Frontend-Datenbank").into()),
             (None, _) => {} // a table without ROM (EM, original)
             (Some(_), None) => missing.push(tr!("ROM: PinMAME folder unknown", "ROM: PinMAME-Ordner unbekannt").into()),
             (Some(rom), Some(pm)) => {
@@ -284,7 +284,7 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
 
     if o.media.iter().any(|m| *m) {
         match media {
-            None => missing.push(tr!("Media: Popper media folder missing", "Medien: Popper-Media-Ordner fehlt").into()),
+            None => missing.push(tr!("Media: frontend media folder missing", "Medien: Ordner der Frontend-Medien fehlt").into()),
             Some(m) => {
                 let keys = media_keys(t, game);
                 for (i, (_, vpx_type, ..)) in MEDIA.iter().enumerate() {

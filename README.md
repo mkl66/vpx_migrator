@@ -4,8 +4,8 @@
 
 [Deutsch](README.de.md)
 
-VPX Migrator converts a Visual Pinball X 10.8 table collection managed with PinUP Popper, with all tables in a
-single folder, to the **VPX 10.9 layout, where every table has its own folder**. For each table, it copies
+VPX Migrator converts a Visual Pinball X 10.8 table collection managed with PinUP Popper, PinballX or PinballY,
+with all tables in a single folder, to the **VPX 10.9 layout, where every table has its own folder**. For each table, it copies
 everything that belongs to it: the backglass, `.ini` and `.info` files, the ROM and NVRAM, AltSound, AltColor/Serum,
 the PuP pack and the frontend media. Each file is renamed and placed where VPX 10.9 expects to find it.
 
@@ -34,8 +34,8 @@ the source or the target folder is not entered yet. Every change works at once; 
 | **Source-Table-Folder** | The folder of the old collection, with all `.vpx` files (e.g. `…\Visual Pinball\Tables`) |
 | **Target-Table-Folder** | The new tables folder of VPX 10.9; each table gets a subfolder here |
 | **VPX Exe** | VPinballX of VPX 10.9, used to start tables by double click |
-| **PinUP Popper database** | `PUPDatabase.db`. It holds the display names, ROM names and media names of the tables |
-| **PinUP Popper media** | The Popper media folder with `Wheel`, `PlayField`, `BackGlass`, … (e.g. `PinUPSystem\POPMedia\Visual Pinball X`) |
+| **Frontend database** | The table list of your frontend with the display names, ROM names and media names. **Popper:** `PUPDatabase.db`. **PinballX / PinballY:** the XML file of the system, e.g. `Databases\Visual Pinball\Visual Pinball.xml`; other XML files in its folder are read too |
+| **Frontend media** | **Popper:** the folder with `Wheel`, `PlayField`, `BackGlass`, … (e.g. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** the folder with `Wheel Images`, `Table Videos`, `Backglass Videos`, … (e.g. `Media\Visual Pinball`). If a table has a picture but no video there, the picture is copied |
 | **PinMAME folder** | The folder with `roms`, `nvram`, `altsound`, `altcolor` and `VPMAlias.txt`. Leave it empty to use `VPinMAME` beside the VPX exe |
 | **PuP videos** | Popper's `PUPVideos` folder with the PuP packs |
 
@@ -71,7 +71,7 @@ The colors of the table name:
 - **light green:** migrated, but the source has something new (a newer or a missing file).
 - **white:** not migrated yet.
 
-**Hovering** over a table shows its wheel (80×80), the Popper name and ROM, and the list of files that are or will
+**Hovering** over a table shows its wheel (80×80), the name and ROM of the frontend, and the list of files that are or will
 be copied, with their names in the target. Anything missing is listed in red (e.g. "ROM … not found").
 
 **Selecting tables:**

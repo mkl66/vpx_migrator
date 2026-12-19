@@ -1,7 +1,7 @@
 //! VPX Migrator: brings a VPX 10.8 table collection (all tables in one folder, organized with
-//! PinUP Popper) into the VPX 10.9 layout with one folder per table.
+//! PinUP Popper, PinballX or PinballY) into the VPX 10.9 layout with one folder per table.
 //!
-//! Top: the configuration (source folder, target folder, VPX exe, Popper database, Popper media),
+//! Top: the configuration (source folder, target folder, VPX exe, database and media of the frontend),
 //! and the switches which parts of a table are migrated; all remembered.
 //! Bottom: the tables of the source folder and the folders of the target folder.
 //! Dragging a table onto "Neuer Folder" makes a folder of the table's name and copies the table
@@ -21,7 +21,7 @@ mod theme;
 mod tree;
 
 use eframe::egui::{self, Color32, Id, RichText, Sense, Vec2};
-use scan::{MEDIA, MediaIndex, PinMame, PopperGame, PupIndex, SourceTable, Target, TargetFolder};
+use scan::{MEDIA, MediaIndex, PinMame, Game, PupIndex, SourceTable, Target, TargetFolder};
 use script::ScriptInfo;
 use links::Link;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -155,8 +155,8 @@ struct App {
     target_scanning: bool,
     target_err: Option<String>,
     filter_tgt: String,
-    // Popper
-    popper: HashMap<String, PopperGame>,
+    // the database of the frontend (Popper, PinballX or PinballY)
+    popper: HashMap<String, Game>,
     popper_for: String,
     popper_err: Option<String>,
     // background work
@@ -464,7 +464,7 @@ impl App {
         });
     }
 
-    /// Starts reading a folder whose path has changed, and the Popper database
+    /// Starts reading a folder whose path has changed, and the database of the frontend
     fn follow_paths(&mut self) {
         let s = self.source.trim().to_string();
         if s != self.source_for {
@@ -506,7 +506,7 @@ impl App {
             self.popper.clear();
             self.popper_err = None;
             if Path::new(&db).is_file() {
-                match scan::read_popper(Path::new(&db)) {
+                match scan::read_games(Path::new(&db)) {
                     Ok(games) => {
                         self.popper = games;
                         self.updates_dirty = true;
@@ -1023,7 +1023,7 @@ impl App {
             let title = ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 theme::title(ui, "VPX Migrator");
-                let sub = trf!("Version {}   ·   VPX 10.8 (Popper)  →  VPX 10.9, one folder per table", "Version {}   ·   VPX 10.8 (Popper)  →  VPX 10.9, ein Ordner pro Tisch", env!("CARGO_PKG_VERSION"));
+                let sub = trf!("Version {}   ·   VPX 10.8  →  VPX 10.9, one folder per table", "Version {}   ·   VPX 10.8  →  VPX 10.9, ein Ordner pro Tisch", env!("CARGO_PKG_VERSION"));
                 ui.label(RichText::new(sub).size(11.0).color(theme::gray()));
             });
             // where the title ends
@@ -1181,8 +1181,8 @@ impl App {
                     ("Source-Table-Folder:", &mut self.source, Kind::Folder, src),
                     ("Target-Table-Folder:", &mut self.target, Kind::Folder, tgt),
                     ("VPX Exe:", &mut self.vpx_exe, Kind::Exe, exe),
-                    (tr!("PinUP Popper database:", "PinUP Popper Datenbank:"), &mut self.popper_db, Kind::Database, db),
-                    (tr!("PinUP Popper media:", "PinUP Popper Medien:"), &mut self.media_path, Kind::Folder, media),
+                    (tr!("Frontend database:", "Frontend-Datenbank:"), &mut self.popper_db, Kind::Database, db),
+                    (tr!("Frontend media:", "Frontend-Medien:"), &mut self.media_path, Kind::Folder, media),
                     (tr!("PinMAME folder:", "PinMAME-Ordner:"), &mut self.pinmame_path, Kind::Folder, rom),
                     (tr!("PuP videos:", "PuP-Videos:"), &mut self.pup_path, Kind::Folder, pup),
                 ];
@@ -1460,13 +1460,13 @@ impl App {
                                 ui.label(RichText::new(&t.stem).strong().color(theme::strong()));
                                 match game {
                                     Some(g) => {
-                                        ui.label(RichText::new(format!("Popper: {}", g.display)).color(theme::cyan()));
+                                        ui.label(RichText::new(format!("Frontend: {}", g.display)).color(theme::cyan()));
                                         if !g.rom.is_empty() {
                                             ui.label(RichText::new(format!("ROM: {}", g.rom)).color(theme::cyan()));
                                         }
                                     }
                                     None if !self.popper.is_empty() => {
-                                        ui.label(RichText::new(tr!("not in the Popper database", "nicht in der Popper-Datenbank")).color(theme::orange()));
+                                        ui.label(RichText::new(tr!("not in the frontend database", "nicht in der Frontend-Datenbank")).color(theme::orange()));
                                     }
                                     None => {}
                                 }
@@ -1974,7 +1974,7 @@ fn pick(kind: Kind, current: &str) -> Option<String> {
         Kind::Folder => dialog.pick_folder(),
         Kind::Exe if cfg!(windows) => dialog.add_filter(tr!("Program", "Programm"), &["exe"]).pick_file(),
         Kind::Exe => dialog.pick_file(),
-        Kind::Database => dialog.add_filter(tr!("Popper database", "Popper-Datenbank"), &["db"]).add_filter(tr!("All files", "Alle Dateien"), &["*"]).pick_file(),
+        Kind::Database => dialog.add_filter(tr!("Database of Popper, PinballX or PinballY", "Datenbank von Popper, PinballX oder PinballY"), &["db", "xml"]).add_filter(tr!("All files", "Alle Dateien"), &["*"]).pick_file(),
     };
     picked.map(|p| p.display().to_string())
 }
@@ -2102,7 +2102,7 @@ mod tests {
         assert_eq!(t.stem, "Dr. Dude (Bally 1990)");
         assert_eq!(t.companion_text(), "directb2s info ini txt vbs");
 
-        let game = PopperGame { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "dd_p7".into() };
+        let game = Game { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "dd_p7".into() };
         let media = scan::scan_media(&d.join("media")).unwrap();
         let pm_dir = scan::default_pinmame_dir(&d.join("vpx/VPinballX.exe")).expect("VPinMAME beside the exe");
         let pm = scan::scan_pinmame(&pm_dir).unwrap();
@@ -2197,7 +2197,7 @@ mod tests {
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, skipped: 19, .. })));
         let other = &tables[1];
         let po = plan::plan(other, "Bestehend", true, plan::Sources { media: Some(&media), pinmame: Some(&pm), pup: Some(&pup), ..Default::default() }, &o);
-        assert!(po.missing.iter().any(|m| m.contains("nicht in der Popper")));
+        assert!(po.missing.iter().any(|m| m.contains("nicht in der Frontend-Datenbank")));
         let files_o: Vec<(PathBuf, PathBuf)> = po.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         tx.send(copy::Job { table: "y".into(), dest: d.join("dst/Bestehend"), files: files_o, overwrite: true }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, .. })));
@@ -2235,7 +2235,7 @@ mod tests {
 
         let tables = scan::scan_source(&d.join("src")).unwrap();
         let t = &tables[0];
-        let game = PopperGame { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "drdude".into() };
+        let game = Game { name: "Dr Dude".into(), display: "Dr. Dude".into(), rom: "drdude".into() };
         let all = plan::Sources { game: Some(&game), pinmame: Some(&pm), ..Default::default() };
         let mut o = plan::Options::default();
         o.nvram = true;
@@ -2248,7 +2248,7 @@ mod tests {
         assert_eq!(p.notes.len(), 1);
 
         // an alias whose ROM is not there
-        let game = PopperGame { rom: "nix".into(), ..game };
+        let game = Game { rom: "nix".into(), ..game };
         let mut pm2 = scan::scan_pinmame(&d.join("vpx/VPinMAME")).unwrap();
         pm2.aliases.insert("nix".into(), "nix_l1".into());
         let p = plan::plan(t, &t.stem, true, plan::Sources { game: Some(&game), pinmame: Some(&pm2), ..Default::default() }, &o);
@@ -2262,6 +2262,61 @@ mod tests {
         assert_eq!(scan::folder_name("What? A: Table..."), "What_ A_ Table");
     }
 
+    /// The XML databases and media folders of PinballX and PinballY
+    #[test]
+    fn pinballx() {
+        let d = temp("pinballx");
+        let w = |rel: &str, data: &[u8]| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, data).unwrap();
+        };
+        // Windows-1252 (0xe4 = ä), a bare "&", an entity, an empty rom and a name with .vpx
+        w("Databases/Visual Pinball/Visual Pinball.xml", b"<?xml version=\"1.0\" encoding=\"Windows-1252\"?>\r\n<menu>\r\n<!-- list -->\r\n<game name=\"tz_v2\"><description>Twilight Zone (Bally 1993)</description><rom>tz_94h</rom><enabled>True</enabled></game>\r\n<game name=\"Rock &amp; B\xe4r.vpx\"><description>Rock & B\xe4r: \"Live\" 1/2?</description><rom /></game>\r\n</menu>");
+        // another list of the system: what the chosen file says goes first
+        w("Databases/Visual Pinball/Originals.xml", "\u{feff}<menu><game name=\"TZ_V2\"><description>Other</description></game><game name=\"Mine\"><description>Mine (Ich 2020)</description></game></menu>".as_bytes());
+        w("Databases/Visual Pinball/broken.xml", b"<menu><game");
+        w("Databases/other/config.xml", b"<settings/>");
+        let games = scan::read_games(&d.join("Databases/Visual Pinball/Visual Pinball.xml")).unwrap();
+        assert_eq!(games.len(), 3);
+        let tz = &games["tz_v2"];
+        assert_eq!((tz.name.as_str(), tz.display.as_str(), tz.rom.as_str()), ("Twilight Zone (Bally 1993)", "Twilight Zone (Bally 1993)", "tz_94h"));
+        let rock = &games["rock & bär"];
+        assert_eq!((rock.name.as_str(), rock.display.as_str(), rock.rom.as_str()), ("Rock & Bär; 'Live' 12", "Rock & Bär: \"Live\" 1/2?", ""));
+        assert_eq!(games["mine"].name, "Mine (Ich 2020)");
+        assert!(scan::read_games(&d.join("Databases/Visual Pinball/broken.xml")).is_err());
+        assert!(scan::read_games(&d.join("Databases/other/config.xml")).is_err());
+        assert!(scan::read_games(&d.join("Databases/missing.xml")).is_err());
+
+        for (file, data) in [
+            ("Wheel Images/Twilight Zone (Bally 1993).png", "wheel"),
+            ("Table Videos/Twilight Zone (Bally 1993).mp4", "video"),
+            // not used: there is a video
+            ("Table Images/Twilight Zone (Bally 1993).png", "picture"),
+            // used: there is no video
+            ("Backglass Images/Twilight Zone (Bally 1993).jpg", "picture"),
+            ("Table Audio/Twilight Zone (Bally 1993).mp3", "audio"),
+            ("../Loading Videos/Twilight Zone (Bally 1993).mp4", "loading"),
+        ] {
+            w(&format!("Media/Visual Pinball/{file}"), data.as_bytes());
+        }
+        assert!(scan::scan_media(&d.join("Databases")).is_err());
+        let media = scan::scan_media(&d.join("Media/Visual Pinball")).unwrap();
+        assert_eq!(media.files, 5);
+
+        w("Tables/tz_v2.vpx", b"vpx");
+        let tables = scan::scan_source(&d.join("Tables")).unwrap();
+        let o = plan::Options { media: [true; MEDIA.len()], ..Default::default() };
+        let p = plan::plan(&tables[0], "tz_v2", true, plan::Sources { game: Some(tz), media: Some(&media), ..Default::default() }, &o);
+        let medias: Vec<String> = rels(&p).into_iter().filter(|r| r.starts_with("medias")).map(|r| r.replace('\\', "/")).collect();
+        for m in ["(Wheel) tz_v2.png", "(Playfield) tz_v2.mp4", "(Backglass) tz_v2.jpg", "(Audio) tz_v2.mp3", "(Loading) tz_v2.mp4"] {
+            assert!(medias.contains(&format!("medias/{m}")), "{m} in {medias:?}");
+        }
+        assert_eq!(medias.len(), 5);
+        assert!(plan::wheel(&tables[0], Some(tz), Some(&media)).is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn real_collection() {
         // read only: the Popper database and media of the collection on P:
@@ -2271,7 +2326,7 @@ mod tests {
         if !db.exists() || !media.exists() {
             return;
         }
-        let games = scan::read_popper(db).unwrap();
+        let games = scan::read_games(db).unwrap();
         let g = games.get("250cc (inder 1992)").expect("250cc in Popper");
         assert_eq!(g.rom, "ind250cc");
         let m = scan::scan_media(media).unwrap();

@@ -4,8 +4,8 @@
 
 [English](README.md)
 
-Bringt eine Tischsammlung von Visual Pinball X 10.8, bei der alle Tische in einem Ordner liegen und mit PinUP Popper
-verwaltet werden, in das **Layout von VPX 10.9 mit einem Ordner pro Tisch**. Mit jedem Tisch kopiert das Programm
+Bringt eine Tischsammlung von Visual Pinball X 10.8, bei der alle Tische in einem Ordner liegen und mit PinUP Popper,
+PinballX oder PinballY verwaltet werden, in das **Layout von VPX 10.9 mit einem Ordner pro Tisch**. Mit jedem Tisch kopiert das Programm
 Backglass, `.ini`, `.info`, ROM, NVRAM, AltSound, AltColor/Serum, PuP-Pack und Frontend-Medien. Jede Datei bekommt
 den Namen und den Platz, den VPX 10.9 erwartet.
 
@@ -34,8 +34,8 @@ solange Quell- oder Zielordner noch fehlen. Jede Änderung wirkt sofort; Escape 
 | **Source-Table-Folder** | Der Ordner der alten Sammlung mit allen `.vpx`-Dateien (z. B. `…\Visual Pinball\Tables`) |
 | **Target-Table-Folder** | Der neue Tische-Ordner von VPX 10.9; jeder Tisch bekommt hier einen Unterordner |
 | **VPX Exe** | VPinballX von VPX 10.9, zum Starten von Tischen per Doppelklick |
-| **PinUP Popper Datenbank** | `PUPDatabase.db`. Darin stehen Anzeigenamen, ROM-Namen und Mediennamen der Tische |
-| **PinUP Popper Medien** | Der Popper-Medienordner mit `Wheel`, `PlayField`, `BackGlass`, … (z. B. `PinUPSystem\POPMedia\Visual Pinball X`) |
+| **Frontend-Datenbank** | Die Tischliste deines Frontends mit Anzeigenamen, ROM-Namen und Mediennamen. **Popper:** `PUPDatabase.db`. **PinballX / PinballY:** die XML-Datei des Systems, z. B. `Databases\Visual Pinball\Visual Pinball.xml`; weitere XML-Dateien in ihrem Ordner werden mitgelesen |
+| **Frontend-Medien** | **Popper:** der Ordner mit `Wheel`, `PlayField`, `BackGlass`, … (z. B. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** der Ordner mit `Wheel Images`, `Table Videos`, `Backglass Videos`, … (z. B. `Media\Visual Pinball`). Hat ein Tisch dort ein Bild, aber kein Video, wird das Bild kopiert |
 | **PinMAME-Ordner** | Der Ordner mit `roms`, `nvram`, `altsound`, `altcolor` und `VPMAlias.txt`. Leer lassen, um `VPinMAME` neben der VPX-Exe zu nehmen |
 | **PuP-Videos** | Poppers Ordner `PUPVideos` mit den PuP-Packs |
 
@@ -72,7 +72,7 @@ Die Farben des Tischnamens:
 - **hellgrün:** migriert, aber in der Quelle gibt es Neues (eine neuere oder eine fehlende Datei).
 - **weiß:** noch nicht migriert.
 
-**Fährst du mit der Maus über einen Tisch**, siehst du sein Wheel (80×80), den Popper-Namen und die ROM sowie die
+**Fährst du mit der Maus über einen Tisch**, siehst du sein Wheel (80×80), den Namen und die ROM aus dem Frontend sowie die
 Liste der Dateien, die kopiert werden oder wurden, mit ihren Namen im Ziel. Was fehlt, steht rot darunter
 (z. B. „ROM … nicht gefunden“).
 
