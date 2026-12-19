@@ -106,7 +106,7 @@ Werden mehrere Tische auf einmal migriert, kann die Antwort für alle gelten.
 
 ### 5. Aktualisieren
 
-Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün**. Sein Tooltip zeigt, was neu ist. Ein
+Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün** (eine neuere `.info`-Datei zählt nicht). Sein Tooltip zeigt, was neu ist. Ein
 **Doppelklick** auf den Tisch oder der Knopf **„Neues migrieren (n)“** kopiert nur die neuen und geänderten Dateien.
 
 ### 6. Ziel-Folder (rechts)
@@ -126,6 +126,12 @@ Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün**. Se
 
 Während des Kopierens siehst du den Fortschritt und einen Knopf **Abbrechen**. Ein abgebrochener Tisch hinterlässt
 keine halb kopierten Dateien. Das Protokoll nennt jeden Schritt: was kopiert, übersprungen oder nicht gefunden wurde.
+
+## Gesplittete ROM-Sets
+
+Das ZIP einer ROM-Variante enthält oft nur die Dateien, die vom Basis-ROM abweichen: `antar2.zip` braucht auch
+`antar.zip`. Der Migrator kennt die ROM-Sets von PinMAME und sieht in das ZIP hinein. Fehlen dort Dateien, die im
+Basis-ROM stecken, kopiert er das Basis-ROM mit. Ist es nicht da, steht das im Tooltip und im Protokoll.
 
 ## ROM-Aliase
 
@@ -165,7 +171,7 @@ Tischname (Hersteller Jahr)/
     Tischname (Hersteller Jahr).vpx           der Tisch (behält seinen Dateinamen)
     <Tischdatei>.ini / .vbs                   nach der Tischdatei benannt
     <Folder>.directb2s / .info                nach dem Folder benannt (Haupttisch)
-    pinmame/roms/<rom>.zip
+    pinmame/roms/<rom>.zip                    bei gesplitteten Sets auch das Basis-ROM
     pinmame/alias.txt                         nur wenn der ROM-Name ein Alias ist
     pinmame/nvram/<rom>.nv
     pinmame/altcolor/<rom>/                   PinMAME-Colorization (pin2dmd .pal/.vni/.pac)

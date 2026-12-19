@@ -16,6 +16,7 @@ mod copy;
 mod links;
 mod metal;
 mod plan;
+mod romsets;
 mod scan;
 mod script;
 mod theme;
@@ -2266,6 +2267,16 @@ mod tests {
         assert_eq!(rels(&p), ["Dr. Dude (Bally 1990).vpx", "pinmame/nvram/dd_p7.nv", "pinmame/roms/dd_p7.zip"]);
         assert!(p.missing.is_empty(), "{:?}", p.missing);
         assert_eq!(p.notes.len(), 1);
+        // a newer .info of another size is no news, a missing one is; a newer .ini is
+        let side = |n: &str| (d.join("src").join(n), d.join("side").join(n));
+        for n in ["a.info", "a.ini"] {
+            w(side(n).0, b"new content");
+            std::fs::create_dir_all(d.join("side")).unwrap();
+            w(side(n).1, b"old");
+        }
+        assert_eq!(plan::changes(&[side("a.info"), side("a.ini")]), ["in der Quelle neuer: a.ini"]);
+        std::fs::remove_file(side("a.info").1).unwrap();
+        assert_eq!(plan::changes(&[side("a.info")]), ["noch nicht migriert: a.info"]);
         // the line leads to the ROM itself, also over several aliases, and is written while copying
         assert_eq!(p.aliases, [("drdude".to_string(), "dd_p7".to_string())]);
         let dest = d.join("dst/Dr. Dude");
@@ -2283,6 +2294,18 @@ mod tests {
         // no alias, no file
         let p = plan::plan(t, &t.stem, true, plan::Sources { game: Some(&direct), pinmame: Some(&pm), ..Default::default() }, &o);
         assert!(p.aliases.is_empty() && p.notes.is_empty());
+
+        // a split set is copied with its base; without the base this is told
+        let roms = d.join("vpx/VPinMAME/roms");
+        w(roms.join("antar2.zip"), &romsets::tests::zip(&[0x520eb401, 0x17ad38bf]));
+        let antar = Game { rom: "antar2".into(), ..game.clone() };
+        let split = |pm: &PinMame| plan::plan(t, &t.stem, true, plan::Sources { game: Some(&antar), pinmame: Some(pm), ..Default::default() }, &o);
+        let p = split(&scan::scan_pinmame(&d.join("vpx/VPinMAME")).unwrap());
+        assert_eq!(p.missing, ["Basis-ROM antar.zip nicht gefunden (antar2.zip braucht es)"]);
+        w(roms.join("antar.zip"), &romsets::tests::zip(&[0xa6ce5667, 0xf6207f77, 0x2c954f1a, 0x6474b17f]));
+        let p = split(&scan::scan_pinmame(&d.join("vpx/VPinMAME")).unwrap());
+        assert_eq!(rels(&p), ["Dr. Dude (Bally 1990).vpx", "pinmame/roms/antar.zip", "pinmame/roms/antar2.zip"]);
+        assert!(p.missing.is_empty());
 
         // an alias whose ROM is not there
         let game = Game { rom: "nix".into(), ..game };
@@ -2447,6 +2470,25 @@ mod tests {
         }
         eprintln!("  missing: {:?}  (VPinMAME: {})", p.missing, pm.map(|p| p.roms.len()).unwrap_or(0));
         assert!(p.count(plan::Kind::Media) >= 3);
+    }
+
+    /// Statistics over the real collection: the split ROMs and their bases (run with --ignored)
+    #[test]
+    #[ignore]
+    fn survey_split_roms() {
+        let start = std::time::Instant::now();
+        let pm = scan::scan_pinmame(Path::new(r"P:\VisualPinball\VPinMame")).unwrap();
+        eprintln!("  {} ROMs read in {:?}", pm.roms.len(), start.elapsed());
+        let games = scan::read_games(Path::new(r"P:\PinUPPlayer\PUPDatabase.db")).unwrap();
+        let mut n = 0;
+        for t in &scan::scan_source(Path::new(r"P:\VisualPinball\Tables\SS")).unwrap() {
+            let Some(rom) = games.get(&t.stem.to_lowercase()).and_then(|g| pm.rom_found(&g.rom)) else { continue };
+            if let Some(b) = pm.bases.get(&rom.to_lowercase()) {
+                n += 1;
+                eprintln!("  {}: {rom} + {:?}{}", t.stem, b.found, if b.missing.is_empty() { String::new() } else { format!("  MISSING {:?}", b.missing) });
+            }
+        }
+        eprintln!("  {n} tables with a split ROM");
     }
 
     /// Statistics over the real collection: which tables need an alias (run with --ignored)

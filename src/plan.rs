@@ -221,7 +221,21 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
                 }
                 if o.rom {
                     match pm.rom_found(rom).and_then(|n| pm.rom_file(&n).map(|f| (n, f))) {
-                        Some((n, f)) => add(Kind::Rom, f, PathBuf::from("pinmame").join("roms").join(format!("{n}.zip"))),
+                        Some((n, f)) => {
+                            let roms = PathBuf::from("pinmame").join("roms");
+                            add(Kind::Rom, f, roms.join(format!("{n}.zip")));
+                            // a split set: the other files are in the zip of its base
+                            if let Some(b) = pm.bases.get(&n.to_lowercase()) {
+                                for base in &b.found {
+                                    if let Some(f) = pm.rom_file(base) {
+                                        add(Kind::Rom, f, roms.join(format!("{base}.zip")));
+                                    }
+                                }
+                                for base in &b.missing {
+                                    missing.push(trf!("base ROM {base}.zip not found (needed by {n}.zip)", "Basis-ROM {base}.zip nicht gefunden ({n}.zip braucht es)"));
+                                }
+                            }
+                        }
                         None if names.len() > 1 => missing.push(trf!("ROM {real}.zip (alias {rom}) not found", "ROM {real}.zip (Alias {rom}) nicht gefunden")),
                         None => missing.push(trf!("ROM {rom}.zip not found", "ROM {rom}.zip nicht gefunden")),
                     }
@@ -341,6 +355,7 @@ pub struct Change {
 
 /// What is new in the source since a table was migrated: files of the plan (src, absolute dst;
 /// folders are looked into) that are missing in the target, or differ in size, or are newer in the source.
+/// The .info of a table only counts when it is missing: programs write it again and again.
 pub fn changed(files: &[(PathBuf, PathBuf)]) -> Vec<Change> {
     let mut out = Vec::new();
     for (item, pair) in files.iter().enumerate() {
@@ -348,6 +363,7 @@ pub fn changed(files: &[(PathBuf, PathBuf)]) -> Vec<Change> {
             let Ok(s) = src.metadata() else { continue };
             let missing = match dst.metadata() {
                 Err(_) => true,
+                Ok(_) if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("info")) => continue,
                 Ok(d) => {
                     let newer = match (s.modified(), d.modified()) {
                         // a little tolerance for file systems with coarse times

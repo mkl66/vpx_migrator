@@ -103,7 +103,7 @@ tables are moved at once, the answer can apply to all of them.
 
 ### 5. Updating
 
-When something is new in the source after the migration, the table turns **light green**. Its tooltip lists what
+When something is new in the source after the migration, the table turns **light green** (a newer `.info` file does not count). Its tooltip lists what
 is new. A **double click** on the table, or the button **"Migrate news (n)"**, copies only the new and changed files.
 
 ### 6. Target folders (right)
@@ -123,6 +123,12 @@ is new. A **double click** on the table, or the button **"Migrate news (n)"**, c
 
 While copying, you see the progress and a **Cancel** button. A cancelled table leaves no half-copied files behind.
 The log lists every step: what was copied, skipped or missing.
+
+## Split ROM sets
+
+The zip of a ROM variant often has only the files that differ from the base ROM: `antar2.zip` also needs `antar.zip`.
+The migrator knows the ROM sets of PinMAME and looks into the zip. If files are missing that are in the base ROM, the
+base ROM is copied too. If it is not there, the tooltip and the log say so.
 
 ## ROM aliases
 
@@ -162,7 +168,7 @@ Table Name (Manufacturer Year)/
     Table Name (Manufacturer Year).vpx        the table (keeps its file name)
     <table file>.ini / .vbs                   named after the table file
     <folder>.directb2s / .info                named after the folder (main table)
-    pinmame/roms/<rom>.zip
+    pinmame/roms/<rom>.zip                    for a split set also the base ROM
     pinmame/alias.txt                         only if the ROM name is an alias
     pinmame/nvram/<rom>.nv
     pinmame/altcolor/<rom>/                   PinMAME colorization (pin2dmd .pal/.vni/.pac)

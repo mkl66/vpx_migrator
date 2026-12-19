@@ -500,6 +500,8 @@ pub struct PinMame {
     pub altcolor: HashMap<String, (String, bool)>,
     /// ROM aliases of VPMAlias.txt: alias (lower case) -> the ROM PinMAME runs instead
     pub aliases: HashMap<String, String>,
+    /// The base sets of split ROMs: ROM (lower case) -> the sets its zip needs too
+    pub bases: HashMap<String, crate::romsets::Bases>,
 }
 
 impl PinMame {
@@ -578,7 +580,9 @@ pub fn scan_pinmame(dir: &Path) -> Result<PinMame, String> {
         })
         .collect();
     let aliases = alias_file(dir).and_then(|f| std::fs::read_to_string(f).ok()).map(|t| parse_aliases(&t)).unwrap_or_default();
-    Ok(PinMame { dir: dir.to_path_buf(), roms_dir, nvram_dir, altsound_dir, altcolor_dir, roms, nvrams, altsound, altcolor, aliases })
+    let zip = |n: &str| roms.contains(n).then(|| roms_dir.as_ref().map(|d| d.join(format!("{n}.zip")))).flatten();
+    let bases = roms.iter().map(|r| (r.clone(), crate::romsets::bases(r, zip))).filter(|(_, b)| *b != Default::default()).collect();
+    Ok(PinMame { dir: dir.to_path_buf(), roms_dir, nvram_dir, altsound_dir, altcolor_dir, roms, nvrams, altsound, altcolor, aliases, bases })
 }
 
 /// VPMAlias.txt in the PinMAME folder, in any case of letters
