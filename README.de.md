@@ -115,8 +115,8 @@ Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün** (ei
 - **Klick** wählt einen Folder. Der **Pfeil** oder ein **Doppelklick** klappt ihn auf und zeigt seine Tische. In
   einem Folder mit mehreren Tischen ist der Haupttisch markiert.
 - **Doppelklick auf einen Tisch** in einem aufgeklappten Folder startet ihn mit VPX.
-- **Rechtsklick → „Info …“** öffnet ein Fenster mit allen Unterordnern und Dateien des Folders und ihren Größen. Es
-  ist die Standard-Aktion des Menüs: **Enter** führt sie aus. **Escape** schließt das Fenster.
+- **Rechtsklick → „Info …“** öffnet ein Fenster mit allen Unterordnern und Dateien des Folders und ihren Größen. Von
+  `cache`, `altsound` und `pupvideos` zeigt es nur die Anzahl der Dateien und deren Größe. Es ist die Standard-Aktion des Menüs: **Enter** führt sie aus. **Escape** schließt das Fenster.
 - **Rechtsklick → „Folder löschen …“** verschiebt den Folder mit allem, was darin liegt, in den Papierkorb. Seine
   Tische sind danach in der Quelle nicht mehr als migriert markiert. Auf einem Laufwerk ohne Papierkorb
   (z. B. einem Netzlaufwerk) löscht das System endgültig.
