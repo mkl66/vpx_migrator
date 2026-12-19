@@ -11,6 +11,7 @@
 
 #[macro_use]
 mod lang;
+mod alias;
 mod copy;
 mod links;
 mod metal;
@@ -887,7 +888,7 @@ impl App {
         if !main {
             self.msg(theme::gray(), trf!("     {table}: further table in \"{folder}\" – backglass, .info and media named \"{table}\"", "     {table}: weiterer Tisch in „{folder}“ – Backglass, .info und Medien unter „{table}“"));
         }
-        let job = copy::Job { table: table.clone(), files, dest, overwrite: false };
+        let job = copy::Job { table: table.clone(), files, aliases: plan.aliases, dest, overwrite: false };
         if conflicts.is_empty() {
             self.send_job(job);
         } else {
@@ -1502,6 +1503,9 @@ impl App {
                             let folder_mark = if kind.is_folder() { trf!("{}  (folder)", "{}  (Ordner)", std::path::MAIN_SEPARATOR) } else { String::new() };
                             ui.label(RichText::new(format!("  {}{folder_mark}", item.rel.display())).color(color));
                         }
+                        for (a, rom) in &plan.aliases {
+                            ui.label(RichText::new(format!("  {}  ({a} → {rom})", alias::rel().display())).color(theme::cyan()));
+                        }
                         for m in &plan.missing {
                             ui.label(RichText::new(format!("  ✖ {m}")).color(theme::red()));
                         }
@@ -1608,9 +1612,11 @@ impl App {
         let files: Vec<(PathBuf, PathBuf)> = plan.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
         let abs: Vec<(PathBuf, PathBuf)> = files.iter().map(|(s, r)| (s.clone(), folder.join(r))).collect();
         let changed = plan::changed(&abs);
-        let texts = plan::describe(&abs, &changed);
+        let aliases = alias::missing(&folder, &plan.aliases);
+        let mut texts = plan::describe(&abs, &changed);
+        texts.extend(alias::describe(&aliases));
         let table = t.stem.clone();
-        if changed.is_empty() {
+        if texts.is_empty() {
             self.msg(theme::gray(), trf!("{table}: nothing new in the source", "{table}: nichts Neues in der Quelle"));
             self.updates_dirty = true;
             return;
@@ -1623,7 +1629,7 @@ impl App {
         }
         // the folder it is in and its role there are noted, so that later updates use them too
         self.links.set(&source_vpx, Link { folder: folder.clone(), main });
-        self.send_job(copy::Job { table, dest: folder, files, overwrite: true });
+        self.send_job(copy::Job { table, dest: folder, files, aliases, overwrite: true });
     }
 
     fn target_list(&mut self, ui: &mut egui::Ui) {
@@ -1828,7 +1834,13 @@ impl App {
         };
         // the plan of every migrated table, for the folder it is in (made here: needs no file access)
         let _ = target;
-        let mut jobs: Vec<(String, Vec<(PathBuf, PathBuf)>)> = Vec::new();
+        struct Check {
+            table: String,
+            files: Vec<(PathBuf, PathBuf)>,
+            folder: PathBuf,
+            aliases: Vec<alias::Alias>,
+        }
+        let mut jobs: Vec<Check> = Vec::new();
         let mut to_note: Vec<(PathBuf, Link)> = Vec::new();
         for t in &self.sources {
             let Some((folder, main)) = self.placement(t) else { continue };
@@ -1837,7 +1849,8 @@ impl App {
             }
             let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let plan = self.plan_for(t, &name, main);
-            jobs.push((t.stem.to_lowercase(), plan.items.into_iter().map(|(_, i)| (i.src, folder.join(i.rel))).collect()));
+            let files = plan.items.into_iter().map(|(_, i)| (i.src, folder.join(i.rel))).collect();
+            jobs.push(Check { table: t.stem.to_lowercase(), files, folder, aliases: plan.aliases });
         }
         // tables migrated by an older version: their folder and role are noted now
         for (src, link) in to_note {
@@ -1845,7 +1858,14 @@ impl App {
         }
         let (generation, tx, ctx) = (self.updates_gen, self.scan_tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let updates = jobs.into_iter().filter_map(|(k, files)| Some((k, plan::changes(&files))).filter(|(_, c)| !c.is_empty())).collect();
+            let updates = jobs
+                .into_iter()
+                .filter_map(|c| {
+                    let mut news = plan::changes(&c.files);
+                    news.extend(alias::describe(&alias::missing(&c.folder, &c.aliases)));
+                    (!news.is_empty()).then_some((c.table, news))
+                })
+                .collect();
             let _ = tx.send(ScanMsg::Updates(generation, updates));
             ctx.request_repaint();
         });
@@ -2161,7 +2181,7 @@ mod tests {
         let (tx, rx) = copy::spawn(cancel.clone(), egui::Context::default());
         let dest = d.join("dst").join(&folder);
         let files: Vec<(PathBuf, PathBuf)> = p.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
-        tx.send(copy::Job { table: t.stem.clone(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
+        tx.send(copy::Job { table: t.stem.clone(), dest: dest.clone(), files: files.clone(), aliases: Vec::new(), overwrite: false }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 19, skipped: 0, .. })));
         assert_eq!(std::fs::metadata(dest.join("Dr. Dude (Bally 1990).vpx")).unwrap().len(), 9_000_000);
         assert_eq!(std::fs::read(dest.join("pinmame/roms/dd_p7.zip")).unwrap(), b"rom");
@@ -2193,13 +2213,13 @@ mod tests {
         assert!(plan::describe(&abs, &ch).contains(&format!("pupvideos{}DrDudePack: 1 Datei(en) – 1 noch nicht migriert", std::path::MAIN_SEPARATOR)));
 
         // again without overwrite: only the new PuP file is copied, the rest is skipped
-        tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
+        tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files: files.clone(), aliases: Vec::new(), overwrite: false }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, skipped: 19, .. })));
         let other = &tables[1];
         let po = plan::plan(other, "Bestehend", true, plan::Sources { media: Some(&media), pinmame: Some(&pm), pup: Some(&pup), ..Default::default() }, &o);
         assert!(po.missing.iter().any(|m| m.contains("nicht in der Frontend-Datenbank")));
         let files_o: Vec<(PathBuf, PathBuf)> = po.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
-        tx.send(copy::Job { table: "y".into(), dest: d.join("dst/Bestehend"), files: files_o, overwrite: true }).unwrap();
+        tx.send(copy::Job { table: "y".into(), dest: d.join("dst/Bestehend"), files: files_o, aliases: Vec::new(), overwrite: true }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 1, .. })));
 
         let target = scan::scan_target(&d.join("dst")).unwrap();
@@ -2209,7 +2229,7 @@ mod tests {
         // cancel: nothing is left behind of a new folder
         let dest2 = d.join("dst").join("Cancelled");
         cancel.store(true, Ordering::Relaxed);
-        tx.send(copy::Job { table: "c".into(), dest: dest2.clone(), files, overwrite: false }).unwrap();
+        tx.send(copy::Job { table: "c".into(), dest: dest2.clone(), files, aliases: Vec::new(), overwrite: false }).unwrap();
         assert!(matches!(wait(&rx).last(), Some(copy::Event::Cancelled { .. })));
         assert!(!dest2.exists());
         std::thread::sleep(Duration::from_millis(100));
@@ -2246,6 +2266,23 @@ mod tests {
         assert_eq!(rels(&p), ["Dr. Dude (Bally 1990).vpx", "pinmame/nvram/dd_p7.nv", "pinmame/roms/dd_p7.zip"]);
         assert!(p.missing.is_empty(), "{:?}", p.missing);
         assert_eq!(p.notes.len(), 1);
+        // the line leads to the ROM itself, also over several aliases, and is written while copying
+        assert_eq!(p.aliases, [("drdude".to_string(), "dd_p7".to_string())]);
+        let dest = d.join("dst/Dr. Dude");
+        let (tx, rx) = copy::spawn(Arc::new(AtomicBool::new(false)), egui::Context::default());
+        let files: Vec<(PathBuf, PathBuf)> = p.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
+        tx.send(copy::Job { table: "x".into(), dest: dest.clone(), files, aliases: p.aliases.clone(), overwrite: false }).unwrap();
+        assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 4, skipped: 0, .. })));
+        assert_eq!(std::fs::read_to_string(dest.join("pinmame/alias.txt")).unwrap(), "drdude,dd_p7\n");
+        assert!(alias::missing(&dest, &p.aliases).is_empty());
+        // the frontend names the ROM itself, the script the alias
+        let script = ScriptInfo { rom: Some("DrDude".into()), ..Default::default() };
+        let direct = Game { rom: "dd_p7".into(), ..game.clone() };
+        let p = plan::plan(t, &t.stem, true, plan::Sources { game: Some(&direct), script: Some(&script), pinmame: Some(&pm), ..Default::default() }, &o);
+        assert_eq!(p.aliases, [("DrDude".to_string(), "dd_p7".to_string())]);
+        // no alias, no file
+        let p = plan::plan(t, &t.stem, true, plan::Sources { game: Some(&direct), pinmame: Some(&pm), ..Default::default() }, &o);
+        assert!(p.aliases.is_empty() && p.notes.is_empty());
 
         // an alias whose ROM is not there
         let game = Game { rom: "nix".into(), ..game };
@@ -2374,7 +2411,7 @@ mod tests {
             let (tx, rx) = copy::spawn(Arc::new(AtomicBool::new(false)), egui::Context::default());
             let files: Vec<(PathBuf, PathBuf)> = p.items.into_iter().map(|(_, i)| (i.src, i.rel)).collect();
             let dest = d.join("dst").join(file);
-            tx.send(copy::Job { table: file.into(), dest: dest.clone(), files: files.clone(), overwrite: false }).unwrap();
+            tx.send(copy::Job { table: file.into(), dest: dest.clone(), files: files.clone(), aliases: Vec::new(), overwrite: false }).unwrap();
             assert!(matches!(wait(&rx).last(), Some(copy::Event::Done { copied: 4, .. })));
             for (from, to) in files {
                 assert_eq!(std::fs::read(from).unwrap(), std::fs::read(dest.join(to)).unwrap());
@@ -2410,6 +2447,27 @@ mod tests {
         }
         eprintln!("  missing: {:?}  (VPinMAME: {})", p.missing, pm.map(|p| p.roms.len()).unwrap_or(0));
         assert!(p.count(plan::Kind::Media) >= 3);
+    }
+
+    /// Statistics over the real collection: which tables need an alias (run with --ignored)
+    #[test]
+    #[ignore]
+    fn survey_aliases() {
+        let tables = scan::scan_source(Path::new(r"P:\VisualPinball\Tables\SS")).unwrap();
+        let games = scan::read_games(Path::new(r"P:\PinUPPlayer\PUPDatabase.db")).unwrap();
+        let pm = scan::scan_pinmame(Path::new(r"P:\VisualPinball\VPinMame")).unwrap();
+        let mut n = 0;
+        for t in &tables {
+            let info = script::read_script(&t.vpx).map(|s| script::parse(&s));
+            let game = games.get(&t.stem.to_lowercase());
+            let p = plan::plan(t, &t.stem, true, plan::Sources { game, script: info.as_ref(), pinmame: Some(&pm), ..Default::default() }, &plan::Options::default());
+            for (a, r) in &p.aliases {
+                n += 1;
+                let rom_there = p.items.iter().any(|(_, i)| i.rel.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(&format!("{r}.zip"))));
+                eprintln!("  {}: {a} -> {r}  frontend {:?}, script {:?}, ROM copied: {rom_there}", t.stem, game.map(|g| &g.rom), info.as_ref().and_then(|i| i.rom.as_ref()));
+            }
+        }
+        eprintln!("  {n} aliases for {} tables", tables.len());
     }
 
     /// Statistics over the real collection: how many PuP packs are found (run with --ignored)

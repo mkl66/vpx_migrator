@@ -14,6 +14,8 @@ pub struct Job {
     pub dest: PathBuf,
     /// Files to copy: from, to (to: relative to 'dest')
     pub files: Vec<(PathBuf, PathBuf)>,
+    /// ROM aliases to add to pinmame/alias.txt
+    pub aliases: Vec<crate::alias::Alias>,
     /// Replace files that are already there (else they are skipped)
     pub overwrite: bool,
 }
@@ -89,6 +91,14 @@ fn run(job: Job, cancel: &AtomicBool, send: &dyn Fn(Event)) {
                 send(Event::Failed { table: job.table, error: format!("{}: {e}", src.display()) });
                 return;
             }
+        }
+    }
+    match crate::alias::write(&job.dest, &job.aliases) {
+        Ok(true) => copied += 1,
+        Ok(false) => {}
+        Err(e) => {
+            send(Event::Failed { table: job.table, error: format!("{}: {e}", job.dest.join(crate::alias::rel()).display()) });
+            return;
         }
     }
     send(Event::Done { table: job.table, dest: job.dest, copied, skipped });

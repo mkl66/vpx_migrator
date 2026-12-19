@@ -132,8 +132,9 @@ keine halb kopierten Dateien. Das Protokoll nennt jeden Schritt: was kopiert, ü
 Ein Tisch kann einen ROM-Namen verlangen, der nur ein Alias ist: Die `VPMAlias.txt` im PinMAME-Ordner ordnet ihn
 der ROM zu, die PinMAME wirklich startet (Zeilen `alias,rom`). Der Migrator liest diese Datei und sucht ROM, NVRAM,
 AltSound, AltColor und PuP-Pack unter dem echten ROM-Namen (danach unter dem Alias). Die ROM wird unter ihrem echten
-Namen kopiert, z. B. `pinmame/roms/afm_113b.zip` für den Alias `afm_113`. Das Protokoll nennt den Alias: Die
-`VPMAlias.txt` der VPX-10.9-Installation braucht dieselbe Zeile.
+Namen kopiert, z. B. `pinmame/roms/afm_113b.zip` für den Alias `afm_113`. Der Migrator
+schreibt den Alias außerdem in `pinmame/alias.txt` im Ordner des Tisches (`afm_113,afm_113b`), dort liest ihn VPX 10.9.
+Gibt es die Datei schon, kommen nur fehlende Zeilen dazu. Früher migrierte Tische werden hellgrün, wenn ihr Alias fehlt.
 
 ## FlexDMD und UltraDMD
 
@@ -165,6 +166,7 @@ Tischname (Hersteller Jahr)/
     <Tischdatei>.ini / .vbs                   nach der Tischdatei benannt
     <Folder>.directb2s / .info                nach dem Folder benannt (Haupttisch)
     pinmame/roms/<rom>.zip
+    pinmame/alias.txt                         nur wenn der ROM-Name ein Alias ist
     pinmame/nvram/<rom>.nv
     pinmame/altcolor/<rom>/                   PinMAME-Colorization (pin2dmd .pal/.vni/.pac)
     serum/<rom>/                              Serum-Colorization (.cRZ/.cROM/.cROMc)

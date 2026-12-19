@@ -112,6 +112,8 @@ pub struct Plan {
     pub missing: Vec<String>,
     /// Worth knowing, not missing (as a ROM alias)
     pub notes: Vec<String>,
+    /// The ROM aliases the table needs in pinmame/alias.txt
+    pub aliases: Vec<crate::alias::Alias>,
 }
 
 impl Plan {
@@ -154,6 +156,7 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
     let mut items = Vec::new();
     let mut missing = Vec::new();
     let mut notes = Vec::new();
+    let mut aliases: Vec<crate::alias::Alias> = Vec::new();
     // the name of the files of the table that are named after the folder for its main table
     let own = if main { folder } else { t.stem.as_str() };
     let mut add = |kind: Kind, src: PathBuf, rel: PathBuf| {
@@ -206,8 +209,15 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
                 // with an alias (VPMAlias.txt) PinMAME runs another ROM: its files are looked for under both names
                 let names = pm.rom_names(rom);
                 let real = pm.resolve(rom);
-                if !real.eq_ignore_ascii_case(rom) {
-                    notes.push(trf!("ROM {rom} is an alias of {real} (VPMAlias.txt)", "ROM {rom} ist ein Alias von {real} (VPMAlias.txt)"));
+                // the script can ask for an alias although the frontend names the ROM itself
+                for name in [Some(rom), script.and_then(|s| s.rom.as_deref())].into_iter().flatten().filter(|n| !n.is_empty()) {
+                    let real = pm.resolve(name);
+                    // not when only the ROM with the name of the alias is there: the line would lead away from it
+                    let own_rom = pm.rom_found(name).is_some_and(|n| n.eq_ignore_ascii_case(name));
+                    if !real.eq_ignore_ascii_case(name) && !own_rom && !aliases.iter().any(|(a, _)| a.eq_ignore_ascii_case(name)) {
+                        notes.push(trf!("ROM {name} is an alias of {real} (noted in pinmame/alias.txt)", "ROM {name} ist ein Alias von {real} (steht in pinmame/alias.txt)"));
+                        aliases.push((name.to_string(), real));
+                    }
                 }
                 if o.rom {
                     match pm.rom_found(rom).and_then(|n| pm.rom_file(&n).map(|f| (n, f))) {
@@ -303,7 +313,7 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
             }
         }
     }
-    Plan { items, missing, notes }
+    Plan { items, missing, notes, aliases }
 }
 
 /// The files to copy: folders are replaced by the files in them. (from, to) -> (from, to)

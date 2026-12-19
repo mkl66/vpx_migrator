@@ -129,8 +129,9 @@ The log lists every step: what was copied, skipped or missing.
 A table may ask for a ROM name that is only an alias: the `VPMAlias.txt` in the PinMAME folder maps it to the ROM
 PinMAME really runs (lines `alias,rom`). The migrator reads this file and looks for the ROM, NVRAM, AltSound,
 AltColor and PuP pack under the real ROM name (and then under the alias). The ROM is copied under its real name,
-e.g. `pinmame/roms/afm_113b.zip` for the alias `afm_113`. The log notes the alias: the `VPMAlias.txt` of the
-VPX 10.9 installation needs the same line.
+e.g. `pinmame/roms/afm_113b.zip` for the alias `afm_113`. The migrator also writes the alias to
+`pinmame/alias.txt` in the folder of the table (`afm_113,afm_113b`), where VPX 10.9 reads it. If that file is already
+there, only missing lines are added. Tables migrated before turn light green when their alias is missing.
 
 ## FlexDMD and UltraDMD
 
@@ -162,6 +163,7 @@ Table Name (Manufacturer Year)/
     <table file>.ini / .vbs                   named after the table file
     <folder>.directb2s / .info                named after the folder (main table)
     pinmame/roms/<rom>.zip
+    pinmame/alias.txt                         only if the ROM name is an alias
     pinmame/nvram/<rom>.nv
     pinmame/altcolor/<rom>/                   PinMAME colorization (pin2dmd .pal/.vni/.pac)
     serum/<rom>/                              Serum colorization (.cRZ/.cROM/.cROMc)
