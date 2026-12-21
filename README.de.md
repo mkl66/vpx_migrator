@@ -82,6 +82,8 @@ Liste der Dateien, die kopiert werden oder wurden, mit ihren Namen im Ziel. Was 
 - Maus drücken und **senkrecht ziehen** zieht eine Auswahl über mehrere Zeilen auf.
 - **Strg+A** wählt alle angezeigten Tische, **Esc** hebt die Auswahl auf.
 - Das Feld **Filter** zeigt nur die Tische, deren Name den Text enthält.
+- Die Tickbox **nur Neues** daneben zeigt nur die hellgrünen Tische: migriert, aber in der Quelle aktualisiert oder
+  nicht vollständig. Beide Filter wirken zusammen.
 
 ### 4. Migrieren
 

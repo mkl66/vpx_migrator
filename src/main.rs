@@ -150,6 +150,8 @@ struct App {
     source_scanning: bool,
     source_err: Option<String>,
     filter_src: String,
+    /// Show only the migrated tables with news in the source (light green)
+    only_news: bool,
     // target folder
     target_data: Option<Target>,
     target_for: String,
@@ -287,6 +289,7 @@ impl App {
             source_scanning: false,
             source_err: None,
             filter_src: String::new(),
+            only_news: false,
             target_data: None,
             target_for: String::new(),
             target_gen: 0,
@@ -1063,7 +1066,7 @@ impl App {
             title
         });
         self.setup_button(ui, row.response.rect, center, row.inner);
-        theme::rainbow_line(ui);
+        theme::groove(ui);
     }
 
     /// The button for the setup window in the middle of the header, further right when the title needs the place
@@ -1281,7 +1284,11 @@ impl App {
                         }
                         self.scan_pinmame();
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.filter_src).hint_text("Filter ...").desired_width(180.0));
+                    // narrower in a small window, so that the tick box beside it keeps its place
+                    let width = (ui.available_width() - 110.0).clamp(60.0, 180.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.filter_src).hint_text("Filter ...").desired_width(width));
+                    let tip = tr!("show only the tables marked light green: migrated, but updated in the source or not complete", "nur die hellgrün markierten Tische zeigen: migriert, aber in der Quelle aktualisiert oder nicht vollständig");
+                    ui.checkbox(&mut self.only_news, RichText::new(tr!("only news", "nur Neues")).color(theme::light_green())).on_hover_text(tip);
                 });
             });
             ui.horizontal_wrapped(|ui| {
@@ -1310,7 +1317,7 @@ impl App {
                     if theme::button(ui, any && self.sel_folder.is_some(), &to_folder) {
                         action = Some("folder");
                     }
-                    let news = self.selected.iter().filter(|&&i| self.sources.get(i).is_some_and(|t| self.updates.contains_key(&t.stem.to_lowercase()) && self.placement(t).is_some())).count();
+                    let news = self.selected.iter().filter(|&&i| self.sources.get(i).is_some_and(|t| self.has_news(t))).count();
                     // always there (greyed out when nothing is new), so that the list does not move
                     if theme::button(ui, news > 0, &trf!("Migrate news ({news})", "Neues migrieren ({news})")) {
                         action = Some("news");
@@ -1323,14 +1330,20 @@ impl App {
             let filter = self.filter_src.trim().to_lowercase();
             shown = (0..self.sources.len())
                 .filter(|&i| {
+                    let t = &self.sources[i];
+                    if self.only_news && !self.has_news(t) {
+                        return false;
+                    }
                     if filter.is_empty() {
                         return true;
                     }
-                    let t = &self.sources[i];
                     let p = self.popper.get(&t.stem.to_lowercase());
                     t.stem.to_lowercase().contains(&filter) || p.is_some_and(|p| p.display.to_lowercase().contains(&filter) || p.rom.to_lowercase().contains(&filter))
                 })
                 .collect();
+            if self.only_news && shown.is_empty() && !self.sources.is_empty() {
+                ui.label(RichText::new(tr!("no tables with news", "keine Tische mit Neuem")).color(theme::gray()));
+            }
             let row_h = 22.0;
             let pointer = ui.input(|i| i.pointer.latest_pos());
             egui::ScrollArea::vertical().id_salt("sources").auto_shrink([false, false]).show_rows(ui, row_h, shown.len(), |ui, range| {
@@ -1818,6 +1831,11 @@ impl App {
         }
     }
 
+    /// A migrated table with something new in the source, or with files missing in its folder
+    fn has_news(&self, t: &SourceTable) -> bool {
+        self.updates.contains_key(&t.stem.to_lowercase()) && self.placement(t).is_some()
+    }
+
     /// Compares the migrated tables with their source in the background, when something changed
     fn check_updates(&mut self) {
         if self.opts != self.updates_opts {
@@ -2011,14 +2029,18 @@ impl eframe::App for App {
         }
 
         metal::background(root, &mut self.metal);
-        egui::Panel::top("top").frame(metal::panel()).show(root, |ui| {
+        egui::Panel::top("top").show_separator_line(false).frame(metal::panel()).show(root, |ui| {
             ui.add_space(4.0);
             self.header(ui);
             ui.add_space(4.0);
             self.switches(ui);
-            ui.add_space(4.0);
+            ui.add_space(2.0);
+            theme::groove(ui);
         });
-        egui::Panel::bottom("status").frame(metal::panel()).show(root, |ui| self.status_bar(ui));
+        egui::Panel::bottom("status").show_separator_line(false).frame(metal::panel()).show(root, |ui| {
+            theme::groove(ui);
+            self.status_bar(ui);
+        });
         egui::CentralPanel::default().frame(metal::panel()).show(root, |ui| {
             ui.columns(2, |cols| {
                 self.source_list(&mut cols[0]);

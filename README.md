@@ -80,6 +80,8 @@ be copied, with their names in the target. Anything missing is listed in red (e.
 - Pressing the mouse and **dragging up or down** draws a selection over several rows.
 - **Ctrl+A** selects all shown tables, **Esc** clears the selection.
 - The **filter** field shows only the tables whose name contains the text.
+- The tick box **only news** beside it shows only the light green tables: migrated, but updated in the source or not
+  complete. Both filters work together.
 
 ### 4. Migrating
 

@@ -1,7 +1,7 @@
 //! Colors and colored widgets: the look of VPX Optimizer (dark brushed metal, pinball colors),
 //! a light look (light brushed metal, darker pinball colors), or blue or green anodized metal, chosen at the top right.
 
-use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2, epaint::Mesh};
+use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Stroke, Vec2};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The look of the user interface
@@ -331,22 +331,16 @@ pub fn card<R>(ui: &mut egui::Ui, color: Color32, add: impl FnOnce(&mut egui::Ui
         .inner
 }
 
-/// A thin line running through the colors of the logo
-pub fn rainbow_line(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), egui::Sense::hover());
-    let colors = [cyan(), button_color(), yellow(), orange(), pink()];
-    let mut mesh = Mesh::default();
-    for (i, c) in colors.iter().enumerate() {
-        let x = rect.left() + rect.width() * i as f32 / (colors.len() - 1) as f32;
-        mesh.colored_vertex(egui::pos2(x, rect.top()), *c);
-        mesh.colored_vertex(egui::pos2(x, rect.bottom()), *c);
-    }
-    for i in 0..colors.len() as u32 - 1 {
-        let a = i * 2;
-        mesh.add_triangle(a, a + 1, a + 2);
-        mesh.add_triangle(a + 1, a + 3, a + 2);
-    }
-    ui.painter().add(egui::Shape::mesh(mesh));
+/// A groove engraved into the metal: dark on its upper edge, lit on the lower one
+pub fn groove(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), egui::Sense::hover());
+    let painter = ui.painter();
+    let light = get() == Look::Light;
+    let (dark, lit) = if light { (Color32::from_black_alpha(95), Color32::from_white_alpha(230)) } else { (Color32::from_black_alpha(200), Color32::from_white_alpha(80)) };
+    let x = rect.x_range();
+    let y = rect.top() + 1.0;
+    painter.rect_filled(Rect::from_x_y_ranges(x, y..=y + 2.0), 1.0, dark);
+    painter.rect_filled(Rect::from_x_y_ranges(x, y + 2.0..=y + 3.2), 0.5, lit);
 }
 
 /// The program name, bold and cyan (the built-in font has no bold face, so it is drawn several times, slightly shifted)
