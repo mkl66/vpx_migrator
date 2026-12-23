@@ -123,6 +123,16 @@ Instead of dragging, you can also select the tables and click **"+ New folder"**
   first by the name of the table file, then by the name of the folder.
 - The program remembers which table is in which folder. So an update always copies the files of the right table.
 
+**"Group …"** above the source tables finds the tables that belong together and shows them in a window:
+- **Ticked** are tables with the same ROM (`cGameName`, also over `VPMAlias.txt` or the base ROM) and a related title, and
+  tables with the same title, maker and year.
+- **Suggestions** without a tick have only the same ROM, or only the same title and year. These are often other games that
+  share a ROM.
+- The dot (●) marks the **main table**: the new folder gets its name. The table without an addition and with the shortest
+  title is chosen at first. "main table?" means that several are just as good.
+- When a table of the group is migrated already, the others go into its folder. Migrated tables stay where they are.
+- Only **"Migrate (n)"** copies the ticked tables, also those the filter hides at the moment.
+
 If files are already in the target, a dialog asks: **Overwrite**, **Copy only missing** or **Cancel**. When several
 tables are moved at once, the answer can apply to all of them.
 

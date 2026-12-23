@@ -37,6 +37,18 @@ pub fn known(rom: &str) -> bool {
     sets().contains_key(rom)
 }
 
+/// The set 'rom' (lower case) is a variant of, over all steps; 'rom' itself if it is none
+pub fn root(rom: &str) -> &str {
+    let mut name = rom;
+    for _ in 0..8 {
+        match sets().get(name).and_then(|s| s.base) {
+            Some(base) => name = base,
+            None => break,
+        }
+    }
+    name
+}
+
 /// The zips a ROM needs, if that is not just the zip with its name
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Zips {

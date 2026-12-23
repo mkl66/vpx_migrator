@@ -14,6 +14,7 @@ mod lang;
 mod alias;
 mod check;
 mod copy;
+mod groups;
 mod links;
 mod metal;
 mod news;
@@ -179,6 +180,39 @@ struct Check {
     result: Option<Vec<check::Folder>>,
 }
 
+/// The window with the tables that belong together
+struct Grouping {
+    list: Vec<GroupRow>,
+    filter: String,
+    suggestions: bool,
+}
+
+struct GroupRow {
+    /// First the tables that belong together for sure ('sure'), then the ones that may
+    tables: Vec<GroupTable>,
+    sure: bool,
+    main: usize,
+    /// No other table is just as good as the main table, or the user has chosen it
+    clear: bool,
+}
+
+struct GroupTable {
+    vpx: PathBuf,
+    rom: String,
+    /// Belongs to the group for sure
+    sure: bool,
+    ticked: bool,
+}
+
+impl GroupRow {
+    fn sure_count(&self) -> usize {
+        self.tables.iter().filter(|t| t.sure).count()
+    }
+    fn name(&self, k: usize) -> String {
+        self.tables[k].vpx.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
 struct App {
     // configuration (the paths and switches are those of the profile in use)
     profiles: profile::Profiles,
@@ -268,6 +302,7 @@ struct App {
     info: Option<PathBuf>,
     /// The window with the check of the target folder
     check: Option<Check>,
+    groups: Option<Grouping>,
     check_gen: u64,
     /// The target folder being moved to the recycle bin
     deleting: Option<PathBuf>,
@@ -398,6 +433,7 @@ impl App {
             setup: false,
             info: None,
             check: None,
+            groups: None,
             check_gen: 0,
             deleting: None,
             expanded: Default::default(),
@@ -595,6 +631,7 @@ impl App {
         if s != self.source_for {
             self.source_for = s.clone();
             self.sources.clear();
+            self.groups = None;
             // the selection holds places in the old list, the news were those of the old tables
             self.selected.clear();
             self.anchor = None;
@@ -618,6 +655,7 @@ impl App {
             self.info = None;
             self.delete_ask = None;
             self.check = None;
+            self.groups = None;
             self.expanded.clear();
             self.updates.clear();
             self.updates_gen += 1;
@@ -1548,8 +1586,14 @@ impl App {
                     action = Some("news");
                 }
                 let selected = self.selected.len();
-                if theme::button(ui, selected > 0, &trf!("Clear selection ({selected})", "Auswahl aufheben ({selected})")) {
+                let r = ui.add_enabled(selected > 0, egui::Button::new(RichText::new(trf!("Clear ({selected})", "Aufheben ({selected})")).color(Color32::BLACK)).fill(theme::button_color()));
+                if r.on_hover_text(tr!("clears the selection", "hebt die Auswahl auf")).clicked() {
                     action = Some("clear");
+                }
+                let ready = !self.sources.is_empty() && self.target_data.is_some() && !self.reading();
+                let r = ui.add_enabled(ready, egui::Button::new(RichText::new(tr!("Group ...", "Gruppieren ...")).color(Color32::BLACK)).fill(theme::button_color()));
+                if r.on_hover_text(tr!("finds the tables that belong together, to migrate each group into one folder", "findet zusammengehörende Tische, um jede Gruppe in einen Folder zu migrieren")).clicked() {
+                    action = Some("group");
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -1841,6 +1885,7 @@ impl App {
                 }
             }
             Some("clear") => self.selected.clear(),
+            Some("group") => self.start_grouping(),
             _ => {}
         }
         if let Some(i) = update {
@@ -2233,6 +2278,202 @@ impl App {
         }
     }
 
+    // ---------- tables that belong together ----------
+
+    /// Looks for the source tables that belong together and shows them in a window
+    fn start_grouping(&mut self) {
+        let none = HashMap::new();
+        let aliases = self.pinmame.data.as_ref().map_or(&none, |p| &p.aliases);
+        let tables: Vec<groups::Table> = self
+            .sources
+            .iter()
+            .map(|t| {
+                let key = t.stem.to_lowercase();
+                let rom = self.scripts.get(&key).and_then(|s| s.rom.clone()).filter(|r| !r.is_empty()).or_else(|| self.popper.get(&key).map(|g| g.rom.clone())).unwrap_or_default();
+                let (rom, base) = groups::roms(&rom, aliases);
+                groups::Table { name: t.stem.clone(), rom, base }
+            })
+            .collect();
+        let list = groups::find(&tables)
+            .into_iter()
+            .map(|g| {
+                // the main table: one already migrated as such, one already migrated, else by the names
+                let sure = g.sure();
+                let place: Vec<Option<bool>> = g.tables.iter().map(|&(i, _)| self.placement(&self.sources[i]).map(|(_, main)| main)).collect();
+                let able: Vec<usize> = (0..g.tables.len()).filter(|&k| g.tables[k].1 || !sure).collect();
+                let names: Vec<&str> = able.iter().map(|&k| tables[g.tables[k].0].name.as_str()).collect();
+                let (best, clear) = groups::main_table(&names);
+                let there = place.iter().position(|p| *p == Some(true)).or(place.iter().position(|p| p.is_some()));
+                GroupRow {
+                    main: there.unwrap_or(able[best]),
+                    clear: clear || there.is_some(),
+                    sure,
+                    tables: g.tables.iter().map(|&(i, sure)| GroupTable { vpx: self.sources[i].vpx.clone(), rom: tables[i].rom.clone(), sure, ticked: sure }).collect(),
+                }
+            })
+            .collect();
+        self.groups = Some(Grouping { list, filter: String::new(), suggestions: true });
+    }
+
+    fn groups_window(&mut self, ctx: &egui::Context) {
+        let Some(mut g) = self.groups.take() else { return };
+        let (mut open, mut start) = (true, false);
+        // the tables may have been read again since: found by their files
+        let index: HashMap<&Path, usize> = self.sources.iter().enumerate().map(|(i, t)| (t.vpx.as_path(), i)).collect();
+        let mut jobs: Vec<(PathBuf, Vec<usize>)> = Vec::new();
+        let covered = self.info.is_some() || self.delete_ask.is_some() || !self.pending.is_empty() || egui::Popup::is_any_open(ctx);
+        let area = ctx.content_rect();
+        egui::Window::new(RichText::new(tr!("Tables that belong together", "Zusammengehörende Tische")).strong().color(theme::pink()))
+            .id(Id::unique("groups"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([(area.width() - 60.0).min(860.0), (area.height() - 90.0).min(620.0)])
+            .min_size([420.0, 240.0])
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(area.center())
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(tr!("Each group goes into one folder with the name of its main table (●).", "Jede Gruppe kommt in einen Folder, der wie ihr Haupttisch (●) heißt.")).color(theme::text()));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut g.filter).hint_text("Filter ...").desired_width(150.0));
+                    ui.checkbox(&mut g.suggestions, tr!("Suggestions", "Vorschläge")).on_hover_text(tr!("also show tables with only the same ROM, or only the same title and year", "auch Tische zeigen, bei denen nur die ROM oder nur Titel und Jahr gleich sind"));
+                    if theme::button(ui, true, tr!("Tick sure ones", "Sichere anhaken")) {
+                        g.list.iter_mut().flat_map(|r| &mut r.tables).for_each(|t| t.ticked |= t.sure);
+                    }
+                    if theme::button(ui, true, tr!("Tick none", "Keine anhaken")) {
+                        g.list.iter_mut().flat_map(|r| &mut r.tables).for_each(|t| t.ticked = false);
+                    }
+                });
+                ui.separator();
+                let filter = g.filter.trim().to_lowercase();
+                let height = (ui.available_height() - 42.0).max(80.0);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(height).show(ui, |ui| {
+                    let mut section = None;
+                    for (n, row) in g.list.iter_mut().enumerate() {
+                        let at: Vec<Option<usize>> = row.tables.iter().map(|t| index.get(t.vpx.as_path()).copied()).collect();
+                        let placed: Vec<Option<PathBuf>> = at.iter().map(|i| i.and_then(|i| self.placement(&self.sources[i])).map(|(f, _)| f)).collect();
+                        let open_ones = (0..at.len()).filter(|&k| at[k].is_some() && placed[k].is_none()).count();
+                        let folders: std::collections::HashSet<&PathBuf> = placed.iter().take(row.sure_count()).flatten().collect();
+                        // all migrated: done, unless tables that belong together are in several folders
+                        if open_ones == 0 && folders.len() < 2 {
+                            continue;
+                        }
+                        // the main table can be unticked, or migrated meanwhile
+                        if placed.iter().any(|p| p.is_some()) {
+                            if placed[row.main].is_none() {
+                                row.main = placed.iter().position(|p| p.is_some()).unwrap_or(row.main);
+                            }
+                        } else if !row.tables[row.main].ticked {
+                            let on: Vec<usize> = (0..at.len()).filter(|&k| row.tables[k].ticked).collect();
+                            if !on.is_empty() {
+                                let names: Vec<String> = on.iter().map(|&k| row.name(k)).collect();
+                                let (best, clear) = groups::main_table(&names.iter().map(String::as_str).collect::<Vec<_>>());
+                                (row.main, row.clear) = (on[best], clear);
+                            }
+                        }
+                        let ticked: Vec<bool> = (0..at.len()).map(|k| row.tables[k].ticked && at[k].is_some()).collect();
+                        let job = groups::migration(row.main, &ticked, &placed);
+                        let main_name = row.name(row.main);
+                        let dest = job.as_ref().and_then(|j| j.0.clone()).or(placed[row.main].clone()).unwrap_or_else(|| Path::new(self.target.trim()).join(scan::folder_name(&main_name)));
+                        let folder = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let exists = self.target_data.as_ref().is_some_and(|t| t.folders.iter().any(|f| f.path == dest));
+                        // what is ticked is migrated even when the filter hides it: the sum below counts it
+                        if let Some((_, list)) = &job {
+                            jobs.push((dest, list.iter().filter_map(|&k| at[k]).collect()));
+                        }
+                        if !row.sure && !g.suggestions || !filter.is_empty() && !row.tables.iter().any(|t| t.vpx.to_string_lossy().to_lowercase().contains(&filter) || t.rom.contains(&filter)) {
+                            continue;
+                        }
+                        if section != Some(row.sure) {
+                            section = Some(row.sure);
+                            let (text, color) = if row.sure {
+                                (tr!("Belong together: same ROM or maker and year, and same title", "Gehören zusammen: gleiche ROM oder Hersteller und Jahr, und gleicher Titel"), theme::green())
+                            } else {
+                                (tr!("Suggestions: only the same ROM, or only the same title and year", "Vorschläge: nur gleiche ROM oder nur gleicher Titel und Jahr"), theme::yellow())
+                            };
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(text).strong().color(color));
+                            ui.add_space(4.0);
+                        }
+                        ui.push_id(n, |ui| {
+                            ui.horizontal(|ui| {
+                                let own = if row.sure { row.sure_count() } else { row.tables.len() };
+                                let mut all = row.tables.iter().any(|t| t.ticked);
+                                if ui.add_enabled(open_ones > 0, egui::Checkbox::without_text(&mut all)).on_hover_text(tr!("the whole group", "die ganze Gruppe")).clicked() {
+                                    row.tables.iter_mut().enumerate().for_each(|(k, t)| t.ticked = all && k < own);
+                                }
+                                let (text, color) = if open_ones == 0 {
+                                    (tr!("already migrated into separate folders, they stay there", "schon in getrennten Foldern, sie bleiben dort").to_string(), theme::gray())
+                                } else if exists {
+                                    (trf!("→ folder \"{folder}\"", "→ Folder „{folder}“"), theme::cyan())
+                                } else {
+                                    (trf!("→ new folder \"{folder}\"", "→ neuer Folder „{folder}“"), theme::orange())
+                                };
+                                ui.add(egui::Label::new(RichText::new(text).strong().color(if job.is_some() { color } else { theme::gray() })).truncate());
+                                if !row.clear && job.is_some() {
+                                    ui.label(RichText::new(tr!("main table?", "Haupttisch?")).size(11.0).color(theme::yellow())).on_hover_text(tr!("two tables are just as good for it: please check", "zwei Tische kommen gleich gut dafür in Frage: bitte prüfen"));
+                                }
+                            });
+                            let any_placed = placed.iter().any(|p| p.is_some());
+                            for k in 0..row.tables.len() {
+                                let Some(i) = at[k] else { continue };
+                                let t = &self.sources[i];
+                                ui.horizontal(|ui| {
+                                    ui.add_space(24.0);
+                                    if placed[k].is_some() {
+                                        ui.add_enabled(false, egui::Checkbox::without_text(&mut true));
+                                    } else {
+                                        ui.checkbox(&mut row.tables[k].ticked, "");
+                                    }
+                                    // with migrated tables in the group, the folder is one of theirs
+                                    let r = ui.add_enabled(any_placed == placed[k].is_some(), egui::RadioButton::new(row.main == k, ""));
+                                    if r.on_hover_text(tr!("main table: gives the folder its name", "Haupttisch: gibt dem Folder den Namen")).clicked() {
+                                        (row.main, row.clear) = (k, true);
+                                        row.tables[k].ticked = true;
+                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(RichText::new(size(t.size)).size(11.0).color(theme::gray()));
+                                        ui.label(RichText::new(&row.tables[k].rom).size(11.0).color(theme::cyan()));
+                                        if let Some(f) = &placed[k] {
+                                            let f = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                            ui.label(RichText::new(tr!("✔ migrated", "✔ migriert")).size(11.0).color(theme::green())).on_hover_text(f);
+                                        }
+                                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            let color = if placed[k].is_some() || row.tables[k].ticked { theme::strong() } else { theme::gray() };
+                                            ui.add(egui::Label::new(RichText::new(&t.stem).color(color)).truncate());
+                                        });
+                                    });
+                                });
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                    if section.is_none() {
+                        ui.label(RichText::new(tr!("nothing found", "nichts gefunden")).color(theme::gray()));
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let n: usize = jobs.iter().map(|j| j.1.len()).sum();
+                    let bytes: u64 = jobs.iter().flat_map(|j| &j.1).map(|&i| self.sources[i].size).sum();
+                    start = theme::button(ui, n > 0 && !self.reading() && Path::new(self.target.trim()).is_dir(), &trf!("Migrate ({n})", "Migrieren ({n})"));
+                    let r = ui.label(RichText::new(trf!("{n} tables into {} folders, {}", "{n} Tische in {} Folder, {}", jobs.len(), size(bytes))).color(theme::text()));
+                    r.on_hover_text(tr!("the size of the tables; media, ROMs and PuP packs come on top", "die Größe der Tische; Medien, ROMs und PuP-Packs kommen dazu"));
+                });
+            });
+        if start {
+            self.new_batch(jobs.iter().map(|j| j.1.len()).sum());
+            for (dest, tables) in jobs {
+                for i in tables {
+                    self.request_copy(i, dest.clone());
+                }
+            }
+        } else if open && (covered || !ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+            self.groups = Some(g);
+        }
+    }
+
     /// A migrated table with something new in the source, or with files missing in its folder
     fn has_news(&self, t: &SourceTable) -> bool {
         self.updates.contains_key(&t.stem.to_lowercase()) && self.placement(t).is_some()
@@ -2451,6 +2692,7 @@ impl eframe::App for App {
         });
         self.setup_window(&ctx);
         self.check_window(&ctx);
+        self.groups_window(&ctx);
         self.info_window(&ctx);
         self.conflict_dialog(&ctx);
         self.delete_dialog(&ctx);
@@ -2972,6 +3214,29 @@ mod tests {
         }
         eprintln!("  missing: {:?}  (VPinMAME: {})", p.missing, pm.map(|p| p.roms.len()).unwrap_or(0));
         assert!(p.count(plan::Kind::Media) >= 3);
+    }
+
+    /// The groups in the real collections (run with --ignored); only read
+    #[test]
+    #[ignore]
+    fn survey_groups() {
+        let aliases = scan::scan_pinmame(Path::new(r"P:\VisualPinball\VPinMame")).unwrap().aliases;
+        let mut cache = script::Cache::load(config_file().map(|f| f.with_file_name("scripts.tsv")));
+        for dir in ["SS", "EM", "Original"] {
+            let sources = scan::scan_source(&Path::new(r"P:\VisualPinball\Tables").join(dir)).unwrap();
+            let tables: Vec<groups::Table> = sources
+                .iter()
+                .map(|t| {
+                    let (rom, base) = groups::roms(cache.get(&t.vpx).rom.as_deref().unwrap_or_default(), &aliases);
+                    groups::Table { name: t.stem.clone(), rom, base }
+                })
+                .collect();
+            let start = std::time::Instant::now();
+            let list = groups::find(&tables);
+            let sure: Vec<_> = list.iter().filter(|g| g.sure()).collect();
+            let unclear = sure.iter().filter(|g| !groups::main_table(&g.tables.iter().filter(|t| t.1).map(|t| tables[t.0].name.as_str()).collect::<Vec<_>>()).1).count();
+            println!("{dir}: {} tables, {:?}; sure {} groups with {} tables, {unclear} without a clear main table; {} suggestions", tables.len(), start.elapsed(), sure.len(), sure.iter().map(|g| g.tables.iter().filter(|t| t.1).count()).sum::<usize>(), list.len() - sure.len());
+        }
     }
 
     /// Statistics over the real collection: the ROMs in split and full sets (run with --ignored)

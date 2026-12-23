@@ -126,6 +126,16 @@ Statt zu ziehen, kannst du die Tische auch auswählen und auf **„+ Neuer Folde
 - Das Programm merkt sich, welcher Tisch in welchem Folder liegt. Ein Update kopiert so immer die Dateien des
   richtigen Tisches.
 
+**„Gruppieren …“** über den Quell-Tischen sucht die Tische, die zusammengehören, und zeigt sie in einem Fenster:
+- **Angehakt** sind Tische mit gleicher ROM (`cGameName`, auch über `VPMAlias.txt` oder die Basis-ROM) und verwandtem
+  Titel, und Tische mit gleichem Titel, Hersteller und Jahr.
+- **Vorschläge** ohne Häkchen haben nur die gleiche ROM oder nur gleichen Titel und Jahr. Oft sind das andere Spiele, die
+  sich eine ROM teilen.
+- Der Punkt (●) markiert den **Haupttisch**: Nach ihm heißt der neue Folder. Vorgewählt ist der Tisch ohne Zusatz und mit
+  dem kürzesten Titel. Steht „Haupttisch?“ dabei, kommen mehrere gleich gut in Frage.
+- Ist ein Tisch der Gruppe schon migriert, kommen die anderen in seinen Folder. Migrierte Tische bleiben, wo sie sind.
+- Erst **„Migrieren (n)“** kopiert die angehakten Tische, auch die, die der Filter gerade ausblendet.
+
 Liegen im Ziel schon Dateien, fragt ein Dialog: **Überschreiben**, **Nur fehlende kopieren** oder **Abbrechen**.
 Werden mehrere Tische auf einmal migriert, kann die Antwort für alle gelten.
 
