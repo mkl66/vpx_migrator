@@ -44,11 +44,28 @@ Pfad nicht, wird der Setup-Knopf rot, und die Maus darauf zeigt, was falsch ist.
 Eingaben und Schalter werden gespeichert: unter Windows in `%APPDATA%\vpx_migrator`, unter Linux in
 `~/.config/vpx_migrator`.
 
+**Profile:** Für mehrere Sammlungen (z. B. `SS`, `EM`, `Original`) legt **„+ Neues Profil“** im Setup einen weiteren Satz
+aller Pfade und Schalter an. Er beginnt als Kopie des aktuellen Profils; ändere dann den Namen und die Pfade, die anders sind. Gewechselt
+wird oben rechts im Hauptfenster. Jedes Profil merkt sich seine Schalter; bei `EM` kannst du z. B. ROM ausschalten. „Profil löschen“ löscht nur diese Einstellungen,
+keine Dateien.
+
+**Neue Versionen:** Beim Start fragt das Programm auf GitHub nach der Nummer der neuesten Version. Gibt es eine neuere,
+steht das oben unter dem Programmnamen; ein Klick öffnet die Seite zum Herunterladen. Es wird nichts von selbst geladen
+oder installiert. Im Setup lässt sich das mit **„Auf neue Versionen hinweisen“** abschalten.
+
 ### 2. Was migriert wird (Schalter)
 
 - **Tischdateien:** `.ini`, `.info`, Backglass (`.directb2s`), Script (`.vbs`) und weitere Dateien mit dem Namen des Tisches.
 - **PinMAME:** ROM, NVRAM (Highscores), AltSound, AltColor.
-- **Medien:** Wheel, Playfield-Video, Backglass-Video, DMD-Video, Topper, Audio, Launch-Audio, Loading-Video.
+- **Medien:** Wheel, Playfield-Video, Backglass-Video, DMD-Video, Topper, Audio, Launch-Audio, Loading-Video, Flyer, Logo, Help.
+  Sie kommen aus diesen Ordnern:
+
+  | Medien | Popper | PinballX / PinballY | Name in `medias` |
+  |---|---|---|---|
+  | Flyer | `GameInfo` | `Media\Flyer Images\Front` (ohne Vorderseite: die nächste vorhandene Seite) | `(Flyer) <Folder>.ext` |
+  | Logo | `Logo` | – (dort gibt es keine Logos von Tischen) | `(Logo) <Folder>.ext` |
+  | Help | `GameHelp` | `Media\Instruction Cards` (bei mehreren Karten die erste) | `(Help) <Folder>.ext` |
+
 - **PuP:** der PuP-Pack des Tisches.
 - **DMD:** der Ordner mit den Bildern, Videos und Schriften von **FlexDMD / UltraDMD** (siehe unten).
 - **Musik:** die Musik, die das Script mit `PlayMusic` spielt (siehe unten).
@@ -85,6 +102,13 @@ Liste der Dateien, die kopiert werden oder wurden, mit ihren Namen im Ziel. Was 
 - Die Tickbox **nur Neues** daneben zeigt nur die hellgrünen Tische: migriert, aber in der Quelle aktualisiert oder
   nicht vollständig. Beide Filter wirken zusammen.
 
+**Sortieren:** Die zweite Zeile sortiert die Tische nach Name, Größe, Jahr oder Hersteller, der Pfeil daneben dreht die
+Reihenfolge um. Jahr und Hersteller kommen aus dem Namen, z. B. `(Stern 1980)`; Tische ohne diese Angabe stehen am Ende.
+
+**„Bericht …“** neben dem Setup-Knopf speichert eine Liste aller Tische des Profils: Status, ROM, vorhandene Teile und Medien und was fehlt. Als
+`.html` ist es eine Seite für den Browser mit Filter und Sortierung, als `.csv` eine Tabelle für Excel. In der Spalte
+„Fehlt“ stehen nur Teile, deren Schalter eingeschaltet ist.
+
 ### 4. Migrieren
 
 **Waagrecht ziehen**, von einem Tisch (oder der Auswahl) nach rechts:
@@ -92,8 +116,7 @@ Liste der Dateien, die kopiert werden oder wurden, mit ihren Namen im Ziel. Was 
 - auf **„+ Neuer Folder“**: Jeder Tisch bekommt einen eigenen Ordner mit seinem Namen;
 - auf einen **bestehenden Folder**: Alle gezogenen Tische werden in diesen Ordner kopiert.
 
-Dasselbe geht mit den Knöpfen über der Liste: **„→ Neuer Folder“** und **„→ Folder“**. Für „→ Folder“ zuerst rechts
-einen Folder anklicken.
+Statt zu ziehen, kannst du die Tische auch auswählen und auf **„+ Neuer Folder“** klicken.
 
 **Mehrere Tische in einem Folder** (z. B. die Varianten eines Tisches):
 - Der erste Tisch, der in einen Folder kommt, ist sein **Haupttisch**. Sein Backglass, seine `.info` und seine
@@ -123,6 +146,13 @@ Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün** (ei
   Tische sind danach in der Quelle nicht mehr als migriert markiert. Auf einem Laufwerk ohne Papierkorb
   (z. B. einem Netzlaufwerk) löscht das System endgültig.
 - **↻** liest den Zielordner neu ein.
+- **„Prüfen“** untersucht alle Folder im Ziel, auch solche, die nicht vom Migrator stammen, und ändert dabei nichts:
+  - **Fehler (rot):** beschädigte Tischdateien; Tische, deren ROM oder Basis-ROM nicht in `pinmame/roms` liegt. Gemeldet
+    werden nur ROMs, die PinMAME kennt; EM- und Original-Tische tragen im Script oft einen eigenen Namen ein.
+  - **Hinweise (gelb):** Folder ohne Tisch, Dateien und Medien, die zu keinem Tisch des Folders gehören (z. B. von einer
+    alten Version), derselbe Tisch in mehreren Foldern und Reste abgebrochener Kopien.
+
+  Ein Klick auf einen Folder zeigt seinen Inhalt.
 
 ### 7. Statuszeile und Protokoll (unten)
 

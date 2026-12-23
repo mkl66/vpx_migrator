@@ -12,10 +12,14 @@
 #[macro_use]
 mod lang;
 mod alias;
+mod check;
 mod copy;
 mod links;
 mod metal;
+mod news;
 mod plan;
+mod profile;
+mod report;
 mod romsets;
 mod scan;
 mod script;
@@ -57,6 +61,10 @@ enum ScanMsg {
     Deleted(PathBuf, Result<(), String>),
     /// The structure of a target folder, for its flyover
     Tree(PathBuf, tree::Tree),
+    /// The result of the check of the target folder
+    Check(u64, Vec<check::Folder>),
+    /// There is a newer version of this program
+    Newer(String),
 }
 
 /// A background reading of something a path of the configuration points to
@@ -121,8 +129,67 @@ struct Pending {
     old_link: Option<Link>,
 }
 
+/// What the source tables are sorted by
+#[derive(Clone, Copy, PartialEq)]
+enum Sort {
+    Name,
+    Size,
+    Year,
+    Maker,
+}
+
+impl Sort {
+    const ALL: [Sort; 4] = [Sort::Name, Sort::Size, Sort::Year, Sort::Maker];
+
+    fn code(self) -> &'static str {
+        match self {
+            Sort::Name => "name",
+            Sort::Size => "size",
+            Sort::Year => "year",
+            Sort::Maker => "maker",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Sort::Name => "Name",
+            Sort::Size => tr!("Size", "Größe"),
+            Sort::Year => tr!("Year", "Jahr"),
+            Sort::Maker => tr!("Maker", "Hersteller"),
+        }
+    }
+}
+
+/// Sorts 'list' by 'key'; what has none goes to the end in both directions, equal ones keep their order
+fn sort_by<K: Ord>(list: &mut Vec<usize>, down: bool, key: impl Fn(usize) -> Option<K>) {
+    let mut with: Vec<(Option<K>, usize)> = list.iter().map(|&i| (key(i), i)).collect();
+    with.sort_by(|(a, _), (b, _)| match (a, b) {
+        (Some(a), Some(b)) if down => b.cmp(a),
+        (Some(a), Some(b)) => a.cmp(b),
+        (a, b) => a.is_none().cmp(&b.is_none()),
+    });
+    *list = with.into_iter().map(|(_, i)| i).collect();
+}
+
+/// The check of the target folder: running, or its result
+struct Check {
+    generation: u64,
+    done: Arc<std::sync::atomic::AtomicUsize>,
+    all: usize,
+    result: Option<Vec<check::Folder>>,
+}
+
 struct App {
-    // configuration
+    // configuration (the paths and switches are those of the profile in use)
+    profiles: profile::Profiles,
+    /// The button to delete the profile was pressed once
+    profile_delete: bool,
+    sort: Sort,
+    sort_down: bool,
+    /// Look for a newer version at the start
+    ask_news: bool,
+    /// The newer version there is
+    newer: Option<String>,
     source: String,
     target: String,
     vpx_exe: String,
@@ -199,6 +266,9 @@ struct App {
     setup: bool,
     /// The target folder shown in the info window
     info: Option<PathBuf>,
+    /// The window with the check of the target folder
+    check: Option<Check>,
+    check_gen: u64,
     /// The target folder being moved to the recycle bin
     deleting: Option<PathBuf>,
     /// Opened folders of the target list
@@ -267,6 +337,12 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         let (job_tx, ev_rx) = copy::spawn(cancel.clone(), ctx.clone());
         let mut app = Self {
+            profiles: profile::Profiles::read("", Default::default()),
+            profile_delete: false,
+            sort: Sort::Name,
+            sort_down: false,
+            ask_news: true,
+            newer: None,
             source: String::new(),
             target: String::new(),
             vpx_exe: String::new(),
@@ -321,6 +397,8 @@ impl App {
             delete_ask: None,
             setup: false,
             info: None,
+            check: None,
+            check_gen: 0,
             deleting: None,
             expanded: Default::default(),
             updates: HashMap::new(),
@@ -343,6 +421,9 @@ impl App {
                     "media" => app.media_path = v.into(),
                     "pinmame" => app.pinmame_path = v.into(),
                     "pupvideos" => app.pup_path = v.into(),
+                    "sort" => app.sort = Sort::ALL.into_iter().find(|s| s.code() == v).unwrap_or(app.sort),
+                    "sort_down" => app.sort_down = v == "1",
+                    "ask_news" => app.ask_news = v == "1",
                     "lang" => app.lang = lang::Lang::from_code(v).unwrap_or(app.lang),
                     "theme" => app.look = theme::Look::from_code(v).unwrap_or(app.look),
                     // up to 0.2: the ROM folder, VPinMAME\roms
@@ -360,17 +441,56 @@ impl App {
                     }
                 }
             }
+            app.profiles = profile::Profiles::read(&text, app.profile_settings());
         }
         lang::set(app.lang);
         theme::apply(ctx, app.look);
         app.saved_config = app.config_text();
         // nothing works without these two, so a first start begins with the setup
         app.setup = app.source.trim().is_empty() || app.target.trim().is_empty();
+        app.look_for_news();
         app
+    }
+
+    /// Asks in the background whether there is a newer version, if that is wanted
+    fn look_for_news(&self) {
+        if !self.ask_news {
+            return;
+        }
+        let (tx, ctx) = (self.scan_tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            if let Some(v) = news::ask() {
+                let _ = tx.send(ScanMsg::Newer(v));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// The paths (in the order of profile::KEYS) and switches of the profile in use
+    fn profile_settings(&self) -> profile::Settings {
+        let paths = [&self.source, &self.target, &self.vpx_exe, &self.popper_db, &self.media_path, &self.pinmame_path, &self.pup_path].map(|p| p.trim().to_string());
+        profile::Settings { paths, opts: self.opts.clone() }
+    }
+
+    fn set_profile_settings(&mut self, s: profile::Settings) {
+        [self.source, self.target, self.vpx_exe, self.popper_db, self.media_path, self.pinmame_path, self.pup_path] = s.paths;
+        self.opts = s.opts;
+        self.profile_delete = false;
+    }
+
+    fn switch_profile(&mut self, i: usize) {
+        if i != self.profiles.active {
+            let old = self.profile_settings();
+            let new = self.profiles.switch(i, old);
+            self.set_profile_settings(new);
+        }
     }
 
     fn config_text(&self) -> String {
         let mut text = format!("source={}\ntarget={}\nvpx_exe={}\npopper_db={}\nmedia={}\npinmame={}\npupvideos={}\n", self.source.trim(), self.target.trim(), self.vpx_exe.trim(), self.popper_db.trim(), self.media_path.trim(), self.pinmame_path.trim(), self.pup_path.trim());
+        text += &self.profiles.text(&self.profile_settings());
+        text += &format!("sort={}\nsort_down={}\n", self.sort.code(), if self.sort_down { 1 } else { 0 });
+        text += &format!("ask_news={}\n", if self.ask_news { 1 } else { 0 });
         text += &format!("lang={}\ntheme={}\n", self.lang.code(), self.look.code());
         let mut opts = self.opts.clone();
         for (k, v) in opts.fields() {
@@ -475,6 +595,13 @@ impl App {
         if s != self.source_for {
             self.source_for = s.clone();
             self.sources.clear();
+            // the selection holds places in the old list, the news were those of the old tables
+            self.selected.clear();
+            self.anchor = None;
+            self.rubber = None;
+            self.updates.clear();
+            self.updates_gen += 1;
+            self.updates_dirty = true;
             self.source_err = None;
             self.source_scanning = false;
             self.source_gen += 1;
@@ -486,6 +613,15 @@ impl App {
         if t != self.target_for {
             self.target_for = t.clone();
             self.target_data = None;
+            // nothing may point into the old target any more
+            self.sel_folder = None;
+            self.info = None;
+            self.delete_ask = None;
+            self.check = None;
+            self.expanded.clear();
+            self.updates.clear();
+            self.updates_gen += 1;
+            self.updates_dirty = true;
             self.target_err = None;
             self.target_scanning = false;
             self.target_gen += 1;
@@ -578,6 +714,12 @@ impl App {
                     self.updates_dirty = true;
                 }
                 ScanMsg::Updates(g, u) if g == self.updates_gen => self.updates = u,
+                ScanMsg::Newer(v) => self.newer = Some(v),
+                ScanMsg::Check(g, folders) => {
+                    if let Some(c) = self.check.as_mut().filter(|c| c.generation == g) {
+                        c.result = Some(folders);
+                    }
+                }
                 _ => {} // an older reading, the path has changed since
             }
         }
@@ -1030,11 +1172,24 @@ impl App {
                 theme::title(ui, "VPX Migrator");
                 let sub = trf!("Version {}   ·   VPX 10.8  →  VPX 10.9, one folder per table", "Version {}   ·   VPX 10.8  →  VPX 10.9, ein Ordner pro Tisch", env!("CARGO_PKG_VERSION"));
                 ui.label(RichText::new(sub).size(11.0).color(theme::gray()));
+                if let Some(v) = self.newer.as_ref().filter(|_| self.ask_news) {
+                    let text = RichText::new(trf!("→ Version {v} is available", "→ Version {v} ist verfügbar")).size(12.0).strong().color(theme::orange());
+                    let r = ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.on_hover_text(trf!("opens the download page in the browser:\n{}", "öffnet die Seite zum Herunterladen im Browser:\n{}", news::page())).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(news::page()));
+                    }
+                }
             });
             // where the title ends
             let title = title.response.rect.right();
-            // the language, as in the VPX Optimizer
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // the language, as in the VPX Optimizer, and the profile below it
+            let right = ui.available_rect_before_wrap();
+            let line = |top: f32| egui::Rect::from_min_max(egui::pos2(right.left(), right.top() + top), egui::pos2(right.right(), right.top() + top + 24.0));
+            let mut below = ui.new_child(egui::UiBuilder::new().max_rect(line(37.0)).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            self.profile_box(&mut below);
+            let mut above = ui.new_child(egui::UiBuilder::new().max_rect(line(6.0)).layout(egui::Layout::right_to_left(egui::Align::Center)));
+            {
+                let ui = &mut above;
                 let mut l = self.lang;
                 egui::ComboBox::from_id_salt("lang").selected_text(l.name()).show_ui(ui, |ui| {
                     for choice in [lang::Lang::English, lang::Lang::German] {
@@ -1062,27 +1217,105 @@ impl App {
                         *color = theme::convert(*color, old, look);
                     }
                 }
-            });
+            }
             title
         });
-        self.setup_button(ui, row.response.rect, center, row.inner);
+        self.header_buttons(ui, row.response.rect, center, row.inner);
         theme::groove(ui);
     }
 
-    /// The button for the setup window in the middle of the header, further right when the title needs the place
-    fn setup_button(&mut self, ui: &mut egui::Ui, row: egui::Rect, center: f32, title: f32) {
+    /// The choice of the profile in the header
+    fn profile_box(&mut self, ui: &mut egui::Ui) {
+        let active = self.profiles.active;
+        let mut choice = active;
+        // as wide as the two boxes above
+        let width = 2.0 * ui.spacing().combo_width + ui.spacing().item_spacing.x;
+        egui::ComboBox::from_id_salt("profile")
+            .selected_text(trf!("Profile: {}", "Profil: {}", self.profiles.name(active)))
+            .width(width)
+            .truncate()
+            .show_ui(ui, |ui| {
+                for i in 0..self.profiles.list.len() {
+                    ui.selectable_value(&mut choice, i, self.profiles.name(i));
+                }
+                ui.separator();
+                if ui.selectable_label(false, tr!("Manage ...", "Verwalten ...")).clicked() {
+                    self.setup = true;
+                }
+            });
+        self.switch_profile(choice);
+    }
+
+    /// The first line of the setup window: the profile whose paths are below, and its name
+    fn profile_row(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let h = ui.spacing().interact_size.y;
+            ui.allocate_ui_with_layout(Vec2::new(185.0, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_width(185.0);
+                ui.label(RichText::new(tr!("Profile:", "Profil:")).strong().color(theme::cyan()));
+            });
+            let active = self.profiles.active;
+            let r = ui.add(egui::TextEdit::singleline(&mut self.profiles.list[active].name).hint_text("Name").char_limit(60).desired_width(200.0));
+            r.on_hover_text(tr!("The name of this profile. The paths below and the switches in the main window belong to it; change to another one at the top right of the main window.", "Der Name dieses Profils. Die Pfade darunter und die Schalter im Hauptfenster gehören dazu; gewechselt wird oben rechts im Hauptfenster."));
+            let tip = tr!("a further profile, for another collection: it starts with a copy of these paths and switches", "ein weiteres Profil für eine andere Sammlung: es beginnt mit einer Kopie dieser Pfade und Schalter");
+            if ui.add(egui::Button::new(RichText::new(tr!("+ New profile", "+ Neues Profil")).color(Color32::BLACK)).fill(theme::button_color())).on_hover_text(tip).clicked() {
+                let current = self.profile_settings();
+                self.profiles.add(current);
+                self.profile_delete = false;
+            }
+            let more = self.profiles.list.len() > 1;
+            let (text, fill) = if self.profile_delete { (tr!("Really delete?", "Wirklich löschen?"), theme::red()) } else { (tr!("Delete profile", "Profil löschen"), theme::button_color()) };
+            let tip = tr!("deletes only these settings, no files", "löscht nur diese Einstellungen, keine Dateien");
+            let r = ui.add_enabled(more, egui::Button::new(RichText::new(text).color(Color32::BLACK)).fill(fill)).on_hover_text(tip);
+            if r.clicked() {
+                if !self.profile_delete {
+                    self.profile_delete = true;
+                } else if let Some(s) = self.profiles.remove() {
+                    self.set_profile_settings(s);
+                }
+            } else if self.profile_delete && r.clicked_elsewhere() {
+                self.profile_delete = false;
+            }
+        });
+        ui.separator();
+    }
+
+    /// The buttons for the setup window and the report in the middle of the header, further right when the title
+    /// needs the place, and below each other in a small window
+    fn header_buttons(&mut self, ui: &mut egui::Ui, row: egui::Rect, center: f32, title: f32) {
         let errors: Vec<String> = self.path_status().into_iter().filter(|(color, _)| *color == theme::red()).map(|(_, text)| text).collect();
-        let size = Vec2::new(84.0, 30.0);
-        let pos = egui::pos2(center.max(title + 10.0 + size.x / 2.0), row.center().y);
+        let size = Vec2::new(92.0, 30.0);
+        // the boxes for the look, the language and the profile begin here
+        let boxes = ui.max_rect().right() - 2.0 * ui.spacing().combo_width - ui.spacing().item_spacing.x;
+        let both = 2.0 * size.x + 8.0;
+        let (first, second) = if title + 10.0 + both + 10.0 <= boxes {
+            let left = (center - both / 2.0).max(title + 10.0);
+            let y = row.center().y - size.y / 2.0;
+            (egui::pos2(left, y), egui::pos2(left + size.x + 8.0, y))
+        } else {
+            let left = (center - size.x / 2.0).max(title + 10.0);
+            (egui::pos2(left, row.center().y - size.y - 2.0), egui::pos2(left, row.center().y + 2.0))
+        };
         let fill = if errors.is_empty() { theme::button_color() } else { theme::red() };
         let button = egui::Button::new(RichText::new("⚙ Setup").size(15.0).color(Color32::BLACK)).fill(fill);
         // a ui of its own, so that the header keeps its height
-        let rect = egui::Rect::from_center_size(pos, size);
+        let rect = egui::Rect::from_min_size(first, size);
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(rect)).put(rect, button);
         // the paths are hidden now, so the button tells when one of them is wrong
         r = r.on_hover_text(if errors.is_empty() { tr!("The folders and programs", "Die Ordner und Programme").to_string() } else { errors.join("\n") });
         if r.clicked() {
             self.setup = !self.setup;
+        }
+        let ready = !self.sources.is_empty() && !self.reading();
+        let button = egui::Button::new(RichText::new(tr!("Report ...", "Bericht ...")).size(15.0).color(Color32::BLACK)).fill(theme::button_color());
+        let rect = egui::Rect::from_min_size(second, size);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        if !ready {
+            child.disable();
+        }
+        let r = child.put(rect, button);
+        if r.on_hover_text(tr!("saves a list of all source tables with their parts and what is missing (.html or .csv)", "speichert eine Liste aller Quell-Tische mit ihren Teilen und dem, was fehlt (.html oder .csv)")).clicked() {
+            self.save_report();
         }
     }
 
@@ -1169,7 +1402,7 @@ impl App {
         let [src, tgt, exe, db, media, rom, pup] = self.path_status();
         let mut open = true;
         // Escape first closes what lies above
-        let covered = self.info.is_some() || self.delete_ask.is_some() || !self.pending.is_empty() || egui::Popup::is_any_open(ctx);
+        let covered = self.info.is_some() || self.check.is_some() || self.delete_ask.is_some() || !self.pending.is_empty() || egui::Popup::is_any_open(ctx);
         let screen = ctx.content_rect();
         egui::Window::new(RichText::new("Setup").strong().color(theme::cyan()))
             .id(Id::unique("setup"))
@@ -1182,6 +1415,7 @@ impl App {
             .default_pos(screen.center())
             .show(ctx, |ui| {
                 ui.add_space(4.0);
+                self.profile_row(ui);
                 let rows: [(&str, &mut String, Kind, (Color32, String)); 7] = [
                     ("Source-Table-Folder:", &mut self.source, Kind::Folder, src),
                     ("Target-Table-Folder:", &mut self.target, Kind::Folder, tgt),
@@ -1217,10 +1451,16 @@ impl App {
                         }
                     });
                 }
+                ui.separator();
+                let tip = tr!("asks GitHub at the start for the number of the newest version; nothing is downloaded", "fragt beim Start auf GitHub nach der Nummer der neuesten Version; heruntergeladen wird nichts");
+                if ui.checkbox(&mut self.ask_news, tr!("Tell me about new versions", "Auf neue Versionen hinweisen")).on_hover_text(tip).clicked() && self.newer.is_none() {
+                    self.look_for_news();
+                }
                 ui.add_space(4.0);
             });
         if !open || (!covered && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.setup = false;
+            self.profile_delete = false;
         }
     }
 
@@ -1262,7 +1502,6 @@ impl App {
 
     fn source_list(&mut self, ui: &mut egui::Ui) {
         let dragging: Vec<usize> = egui::DragAndDrop::payload::<DragTables>(ui.ctx()).map(|d| d.0.clone()).unwrap_or_default();
-        let target_ok = Path::new(self.target.trim()).is_dir();
         // what happened in the list, done after it is drawn
         let mut update: Option<usize> = None;
         let mut clicked: Option<(usize, egui::Modifiers)> = None;
@@ -1291,6 +1530,28 @@ impl App {
                     ui.checkbox(&mut self.only_news, RichText::new(tr!("only news", "nur Neues")).color(theme::light_green())).on_hover_text(tip);
                 });
             });
+            // the order of the tables, and what to do with the selection: always there (greyed out when there is
+            // nothing to do), so that the list does not move
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr!("Sort:", "Sortieren:")).color(theme::text()));
+                egui::ComboBox::from_id_salt("sort").width(92.0).selected_text(self.sort.name()).show_ui(ui, |ui| {
+                    for s in Sort::ALL {
+                        ui.selectable_value(&mut self.sort, s, s.name());
+                    }
+                }).response.on_hover_text(tr!("sort the tables by ... (maker and year from the name of the table)", "die Tische sortieren nach ... (Hersteller und Jahr aus dem Namen des Tisches)"));
+                let arrow = if self.sort_down { "↓" } else { "↑" };
+                if ui.add(egui::Button::new(RichText::new(arrow).color(Color32::BLACK)).fill(theme::button_color())).on_hover_text(if self.sort_down { tr!("descending", "absteigend") } else { tr!("ascending", "aufsteigend") }).clicked() {
+                    self.sort_down = !self.sort_down;
+                }
+                let news = self.selected.iter().filter(|&&i| self.sources.get(i).is_some_and(|t| self.has_news(t))).count();
+                if theme::button(ui, news > 0, &trf!("Migrate news ({news})", "Neues migrieren ({news})")) {
+                    action = Some("news");
+                }
+                let selected = self.selected.len();
+                if theme::button(ui, selected > 0, &trf!("Clear selection ({selected})", "Auswahl aufheben ({selected})")) {
+                    action = Some("clear");
+                }
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let hint = |ui: &mut egui::Ui, text: &str, color: Color32| ui.label(RichText::new(text).size(11.0).color(color));
@@ -1298,35 +1559,6 @@ impl App {
                 hint(ui, tr!("✔ migrated", "✔ migriert"), theme::green());
                 hint(ui, tr!("· light green: news in the source", "· hellgrün: Neues in der Quelle"), theme::light_green());
             });
-            // always there, so that the list does not move when something gets selected
-            let any = !self.selected.is_empty();
-            {
-                ui.horizontal_wrapped(|ui| {
-                    if any {
-                        ui.label(RichText::new(trf!("{} selected", "{} ausgewählt", self.selected.len())).strong().color(theme::pink()));
-                    } else {
-                        ui.label(RichText::new(tr!("nothing selected", "nichts ausgewählt")).color(theme::gray()));
-                    }
-                    if theme::button(ui, target_ok && any, tr!("→ New folder", "→ Neuer Folder")) {
-                        action = Some("new");
-                    }
-                    let to_folder = match &self.sel_folder {
-                        Some(f) => format!("→ „{}“", f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                        None => tr!("→ Folder (click one on the right)", "→ Folder (rechts anklicken)").to_string(),
-                    };
-                    if theme::button(ui, any && self.sel_folder.is_some(), &to_folder) {
-                        action = Some("folder");
-                    }
-                    let news = self.selected.iter().filter(|&&i| self.sources.get(i).is_some_and(|t| self.has_news(t))).count();
-                    // always there (greyed out when nothing is new), so that the list does not move
-                    if theme::button(ui, news > 0, &trf!("Migrate news ({news})", "Neues migrieren ({news})")) {
-                        action = Some("news");
-                    }
-                    if theme::button(ui, any, tr!("Clear selection", "Auswahl aufheben")) {
-                        action = Some("clear");
-                    }
-                });
-            }
             let filter = self.filter_src.trim().to_lowercase();
             shown = (0..self.sources.len())
                 .filter(|&i| {
@@ -1341,6 +1573,13 @@ impl App {
                     t.stem.to_lowercase().contains(&filter) || p.is_some_and(|p| p.display.to_lowercase().contains(&filter) || p.rom.to_lowercase().contains(&filter))
                 })
                 .collect();
+            match self.sort {
+                Sort::Name if self.sort_down => shown.reverse(),
+                Sort::Name => {}
+                Sort::Size => sort_by(&mut shown, self.sort_down, |i| Some(self.sources[i].size)),
+                Sort::Year => sort_by(&mut shown, self.sort_down, |i| self.maker_year(&self.sources[i]).map(|(_, y)| y)),
+                Sort::Maker => sort_by(&mut shown, self.sort_down, |i| self.maker_year(&self.sources[i]).map(|(m, _)| m.to_lowercase()).filter(|m| !m.is_empty())),
+            }
             if self.only_news && shown.is_empty() && !self.sources.is_empty() {
                 ui.label(RichText::new(tr!("no tables with news", "keine Tische mit Neuem")).color(theme::gray()));
             }
@@ -1544,7 +1783,7 @@ impl App {
         });
 
         // ---- what happened ----
-        let pos_of = |i: usize| shown.binary_search(&i).ok();
+        let pos_of = |i: usize| shown.iter().position(|&s| s == i);
         if let Some((i, vertical)) = drag_start {
             if vertical {
                 let ctrl = ui.input(|inp| inp.modifiers.command);
@@ -1594,12 +1833,6 @@ impl App {
         }
         let selection: Vec<usize> = self.selected.iter().copied().collect();
         match action {
-            Some("new") => self.drop_on_new(selection),
-            Some("folder") => {
-                if let Some(f) = self.sel_folder.clone() {
-                    self.request_batch(selection, f);
-                }
-            }
             Some("news") => {
                 for i in selection {
                     if self.sources.get(i).is_some_and(|t| self.updates.contains_key(&t.stem.to_lowercase())) {
@@ -1663,18 +1896,29 @@ impl App {
                     if theme::button(ui, target_ok, "↻") {
                         self.scan_target();
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.filter_tgt).hint_text("Filter ...").desired_width(180.0));
+                    let ready = target_ok && n > 0 && !self.target_scanning && !self.scripts_busy;
+                    let r = ui.add_enabled(ready, egui::Button::new(RichText::new(tr!("Check", "Prüfen")).color(Color32::BLACK)).fill(theme::button_color()));
+                    if r.on_hover_text(tr!("looks for folders without a table, tables without their ROM and files left behind; changes nothing", "sucht Folder ohne Tisch, Tische ohne ihre ROM und übrig gebliebene Dateien; ändert nichts")).clicked() {
+                        self.start_check();
+                    }
+                    let width = ui.available_width().clamp(60.0, 180.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.filter_tgt).hint_text("Filter ...").desired_width(width));
                 });
             });
 
             // the drop zone for a new folder
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::hover());
+            let selected = self.selected.len();
+            let can_click = target_ok && selected > 0 && dragging.is_none();
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), if can_click { Sense::click() } else { Sense::hover() });
+            let resp = if can_click { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
             let hover = target_ok && resp.dnd_hover_payload::<DragTables>().is_some();
             let painter = ui.painter();
             let (fill, stroke) = if hover {
                 (theme::pink().gamma_multiply(0.35), egui::Stroke::new(2.0, theme::pink()))
             } else if dragging.is_some() && target_ok {
                 (theme::row(), egui::Stroke::new(2.0, theme::button_color()))
+            } else if can_click && resp.hovered() {
+                (theme::row(), egui::Stroke::new(1.0, theme::button_color()))
             } else {
                 (theme::field(), egui::Stroke::new(1.0, theme::button_color().gamma_multiply(0.6)))
             };
@@ -1693,9 +1937,14 @@ impl App {
                         trf!("creates \"{name}\"", "erzeugt „{name}“")
                     }
                 }
+                (true, _) if selected == 1 => tr!("drag a source table here, or click: the selected table", "Quell-Tisch hierher ziehen oder klicken: der ausgewählte Tisch").to_string(),
+                (true, _) if selected > 1 => trf!("drag source tables here, or click: the {selected} selected tables", "Quell-Tische hierher ziehen oder klicken: die {selected} ausgewählten Tische"),
                 (true, _) => tr!("drag a source table here", "Quell-Tisch hierher ziehen").to_string(),
             };
             painter.text(rect.center() + Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, sub, egui::FontId::proportional(12.0), theme::gray());
+            if can_click && resp.clicked() {
+                drop = Some((self.selected.iter().copied().collect(), None));
+            }
             if target_ok {
                 if let Some(d) = resp.dnd_release_payload::<DragTables>() {
                     drop = Some((d.0.clone(), None));
@@ -1828,6 +2077,159 @@ impl App {
             Some((tables, None)) => self.drop_on_new(tables),
             Some((tables, Some(dest))) => self.request_batch(tables, dest),
             None => {}
+        }
+    }
+
+    /// Whether something of the source or the target is still being read
+    fn reading(&self) -> bool {
+        self.source_scanning || self.target_scanning || self.media.busy || self.pinmame.busy || self.pup.busy || self.scripts_busy
+    }
+
+    /// The maker and the year of a table: from its file name, else from the frontend
+    fn maker_year(&self, t: &SourceTable) -> Option<(String, u16)> {
+        scan::maker_year(&t.stem).or_else(|| self.popper.get(&t.stem.to_lowercase()).and_then(|g| scan::maker_year(&g.display).or_else(|| scan::maker_year(&g.name))))
+    }
+
+    // ---------- the report on the source and the check of the target ----------
+
+    /// All source tables with their parts. What is missing depends on the switches, as in the tooltips
+    fn report(&self) -> report::Report {
+        use report::Cell;
+        let mut head: Vec<String> = [tr!("Table", "Tisch"), tr!("Maker", "Hersteller"), tr!("Year", "Jahr"), "Status", "Folder", "ROM", "Backglass"].map(String::from).to_vec();
+        head.extend((0..MEDIA.len()).map(|i| scan::media_label(i).to_string()));
+        head.extend(["AltSound", "AltColor", tr!("PuP pack", "PuP-Pack"), tr!("Size", "Größe"), tr!("Missing", "Fehlt")].map(String::from));
+        let all = plan::Options { altsound: true, altcolor: true, pup: true, media: [true; MEDIA.len()], ..Default::default() };
+        let (mut migrated, mut news, mut lacking, mut bytes) = (0, 0, 0, 0);
+        let mut rows = Vec::new();
+        for t in &self.sources {
+            let key = t.stem.to_lowercase();
+            let placement = self.placement(t);
+            let (folder, main) = match &placement {
+                Some((f, main)) => (f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), *main),
+                None => (scan::folder_name(&t.stem), true),
+            };
+            let status = match (placement.is_some(), self.has_news(t)) {
+                (true, true) => tr!("migrated, news in the source", "migriert, Neues in der Quelle"),
+                (true, false) => tr!("migrated", "migriert"),
+                _ => tr!("not migrated", "nicht migriert"),
+            };
+            migrated += placement.is_some() as usize;
+            news += self.has_news(t) as usize;
+            bytes += t.size;
+            let sources = plan::Sources { game: self.popper.get(&key), script: self.scripts.get(&key), media: self.media.data.as_ref(), pinmame: self.pinmame.data.as_ref(), pup: self.pup.data.as_ref() };
+            let full = plan::plan(t, &folder, main, sources, &all);
+            let missing = plan::plan(t, &folder, main, sources, &self.opts).missing.join(", ");
+            lacking += !missing.is_empty() as usize;
+            let rom = sources.game.map(|g| g.rom.as_str()).filter(|r| !r.is_empty()).or(sources.script.and_then(|s| s.rom.as_deref())).unwrap_or_default();
+            let (maker, year) = self.maker_year(t).map(|(m, y)| (m, y.to_string())).unwrap_or_default();
+            let there = |start: String| full.items.iter().any(|(k, i)| *k == plan::Kind::Media && i.rel.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&start)));
+            let mut row = vec![Cell::Text(t.stem.clone()), Cell::Text(maker), Cell::Text(year), Cell::Text(status.into()), Cell::Text(if placement.is_some() { folder.clone() } else { String::new() }), Cell::Text(rom.into())];
+            row.push(Cell::There(t.companions.iter().any(|c| c.extension().is_some_and(|e| e.eq_ignore_ascii_case("directb2s")))));
+            row.extend(MEDIA.iter().map(|m| Cell::There(there(format!("({}) ", m.1)))));
+            row.extend([plan::Kind::AltSound, plan::Kind::AltColor, plan::Kind::Pup].map(|k| Cell::There(full.has(k))));
+            row.push(Cell::Number(t.size, size(t.size)));
+            row.push(Cell::Missing(missing));
+            rows.push(row);
+        }
+        let n = |n: usize| n.to_string();
+        let summary = vec![
+            (tr!("Tables", "Tische").to_string(), n(rows.len())),
+            (tr!("Migrated", "Migriert").to_string(), n(migrated)),
+            (tr!("of these with news", "davon mit Neuem").to_string(), n(news)),
+            (tr!("With missing parts", "Mit fehlenden Teilen").to_string(), n(lacking)),
+            (tr!("Size of the tables", "Größe der Tische").to_string(), size(bytes)),
+            (tr!("Source", "Quelle").to_string(), self.source.trim().to_string()),
+        ];
+        report::Report { title: format!("VPX Migrator – {}", self.profiles.name(self.profiles.active)), summary, head, rows }
+    }
+
+    fn save_report(&mut self) {
+        let name = scan::folder_name(&trf!("Report {}", "Bericht {}", self.profiles.name(self.profiles.active)));
+        let dialog = rfd::FileDialog::new().add_filter(tr!("Page (.html)", "Seite (.html)"), &["html"]).add_filter(tr!("Table for Excel (.csv)", "Tabelle für Excel (.csv)"), &["csv"]).set_file_name(format!("{name}.html"));
+        let Some(file) = dialog.save_file() else { return };
+        let report = self.report();
+        let text = if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv")) { report.csv() } else { report.html() };
+        match std::fs::write(&file, text) {
+            Ok(()) => self.msg(theme::green(), trf!("✔ Report on {} tables saved: {}", "✔ Bericht über {} Tische gespeichert: {}", report.rows.len(), file.display())),
+            Err(e) => self.msg(theme::red(), format!("✖ {}: {e}", file.display())),
+        }
+    }
+
+    /// Checks the target folder in the background and shows the result in a window
+    fn start_check(&mut self) {
+        let Some(target) = &self.target_data else { return };
+        let folders: Vec<_> = target.folders.iter().map(|f| (f.name.clone(), f.path.clone(), f.tables.clone())).collect();
+        self.check_gen += 1;
+        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        self.check = Some(Check { generation: self.check_gen, done: done.clone(), all: folders.len(), result: None });
+        let (generation, tx, ctx) = (self.check_gen, self.scan_tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let mut cache = script::Cache::load(config_file().map(|f| f.with_file_name("scripts.tsv")));
+            let result = check::check(&folders, &mut cache, size, &done);
+            cache.save();
+            let _ = tx.send(ScanMsg::Check(generation, result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn check_window(&mut self, ctx: &egui::Context) {
+        let Some(c) = &self.check else { return };
+        let (mut open, mut again, mut show) = (true, false, None);
+        let covered = self.info.is_some() || self.delete_ask.is_some() || !self.pending.is_empty() || egui::Popup::is_any_open(ctx);
+        egui::Window::new(RichText::new(tr!("Check of the target folder", "Prüfung des Zielordners")).strong().color(theme::orange()))
+            .id(Id::unique("check"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_size([700.0, 460.0])
+            .min_size([320.0, 200.0])
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                let Some(all) = &c.result else {
+                    let done = c.done.load(Ordering::Relaxed);
+                    ui.add(egui::ProgressBar::new(done as f32 / c.all.max(1) as f32).fill(theme::teal()).text(RichText::new(trf!("{done} of {} folders", "{done} von {} Foldern", c.all)).strong().color(Color32::BLACK)));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                    return;
+                };
+                // folders deleted since then are done with
+                let list: Vec<&check::Folder> = all.iter().filter(|f| self.target_data.as_ref().is_none_or(|t| t.folders.iter().any(|x| x.path == f.path))).collect();
+                let bad = list.iter().filter(|f| f.issues.iter().any(|i| i.bad)).count();
+                ui.horizontal(|ui| {
+                    if list.is_empty() {
+                        ui.label(RichText::new(trf!("✔ {} folders checked, nothing found", "✔ {} Folder geprüft, nichts gefunden", c.all)).color(theme::green()));
+                    } else {
+                        ui.label(RichText::new(trf!("{} folders checked:", "{} Folder geprüft:", c.all)).color(theme::text()));
+                        ui.label(RichText::new(trf!("{bad} with errors", "{bad} mit Fehlern")).color(if bad > 0 { theme::red() } else { theme::gray() }));
+                        ui.label(RichText::new(trf!("{} with notes", "{} mit Hinweisen", list.len() - bad)).color(theme::yellow()));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        again = theme::button(ui, !self.target_scanning && !self.scripts_busy, tr!("Check again", "Erneut prüfen"));
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for f in &list {
+                        let r = ui.add(egui::Label::new(RichText::new(&f.name).strong().color(theme::strong())).truncate().sense(Sense::click()));
+                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("click: what is in the folder", "Klick: was in dem Folder liegt")).clicked() {
+                            show = Some(f.path.clone());
+                        }
+                        for i in &f.issues {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.add_space(14.0);
+                                ui.label(RichText::new(format!("{} {}", if i.bad { "✖" } else { "•" }, i.text)).color(if i.bad { theme::red() } else { theme::yellow() }));
+                            });
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+            });
+        if show.is_some() {
+            self.info = show;
+        }
+        if again {
+            self.start_check();
+        } else if !open || (!covered && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+            self.check = None;
         }
     }
 
@@ -2048,6 +2450,7 @@ impl eframe::App for App {
             });
         });
         self.setup_window(&ctx);
+        self.check_window(&ctx);
         self.info_window(&ctx);
         self.conflict_dialog(&ctx);
         self.delete_dialog(&ctx);
@@ -2388,24 +2791,54 @@ mod tests {
             ("Backglass Images/Twilight Zone (Bally 1993).jpg", "picture"),
             ("Table Audio/Twilight Zone (Bally 1993).mp3", "audio"),
             ("../Loading Videos/Twilight Zone (Bally 1993).mp4", "loading"),
+            // the first page, whatever else there is
+            ("../Flyer Images/Back/Twilight Zone (Bally 1993).jpg", "back"),
+            ("../Flyer Images/Front/Twilight Zone (Bally 1993).jpg", "front"),
+            ("../Instruction Cards/Twilight Zone (Bally 1993) 2.png", "card 2"),
+            ("../Instruction Cards/Twilight Zone (Bally 1993) 1.png", "card 1"),
+            ("../Instruction Cards/Twilight Zone (Bally 1993) 3.png", "card 3"),
+            // other names with a number
+            ("../Instruction Cards/Apollo 13.png", "apollo"),
         ] {
             w(&format!("Media/Visual Pinball/{file}"), data.as_bytes());
         }
         assert!(scan::scan_media(&d.join("Databases")).is_err());
         let media = scan::scan_media(&d.join("Media/Visual Pinball")).unwrap();
-        assert_eq!(media.files, 6);
+        assert_eq!(media.files, 12);
 
         w("Tables/tz_v2.vpx", b"vpx");
         let tables = scan::scan_source(&d.join("Tables")).unwrap();
         let o = plan::Options { media: [true; MEDIA.len()], ..Default::default() };
         let p = plan::plan(&tables[0], "tz_v2", true, plan::Sources { game: Some(tz), media: Some(&media), ..Default::default() }, &o);
         let medias: Vec<String> = rels(&p).into_iter().filter(|r| r.starts_with("medias")).map(|r| r.replace('\\', "/")).collect();
-        for m in ["(Wheel) tz_v2.png", "(Playfield) tz_v2.mp4", "(Backglass) tz_v2.jpg", "(Audio) tz_v2.mp3", "(Loading) tz_v2.mp4"] {
+        for m in ["(Wheel) tz_v2.png", "(Playfield) tz_v2.mp4", "(Backglass) tz_v2.jpg", "(Audio) tz_v2.mp3", "(Loading) tz_v2.mp4", "(Flyer) tz_v2.jpg", "(Help) tz_v2.png"] {
             assert!(medias.contains(&format!("medias/{m}")), "{m} in {medias:?}");
         }
-        assert_eq!(medias.len(), 5);
+        assert_eq!(medias.len(), 7);
+        let source = |kind: &str| std::fs::read_to_string(&p.items.iter().find(|(_, i)| i.rel.to_string_lossy().contains(kind)).unwrap().1.src).unwrap();
+        assert_eq!((source("(Flyer)"), source("(Help)")), ("front".into(), "card 1".into()));
+        let help = MEDIA.iter().position(|m| m.1 == "Help").unwrap();
+        let find = |key: &str| media.find(help, &[key.to_string()], scan::Title::new(key).as_ref()).len();
+        assert_eq!((find("apollo 13"), find("apollo"), find("twilight zone")), (1, 0, 1));
         assert!(plan::wheel(&tables[0], Some(tz), Some(&media)).is_some());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sorting() {
+        let my = |n: &str| scan::maker_year(n).map(|(m, y)| format!("{m}|{y}"));
+        assert_eq!(my("24 (Stern 2009)").as_deref(), Some("Stern|2009"));
+        assert_eq!(my("Big Game (Stern) (1980) (JPSalas) (1.0.2)").as_deref(), Some("Stern|1980"));
+        assert_eq!(my("301 Bullseye (Grand Products 1986) VPW 1.1").as_deref(), Some("Grand Products|1986"));
+        assert_eq!(my("Fire (Mod) [Williams, 1987]").as_deref(), Some("Williams|1987"));
+        assert_eq!((my("2001 Space"), my("Plain (v1234)"), my("X (9999)")), (None, None, None));
+        // what has no key stays at the end in both directions
+        let years = [Some(1990), None, Some(1970), Some(1990), None];
+        let mut list = vec![0, 1, 2, 3, 4];
+        sort_by(&mut list, false, |i| years[i]);
+        assert_eq!(list, [2, 0, 3, 1, 4]);
+        sort_by(&mut list, true, |i| years[i]);
+        assert_eq!(list, [0, 3, 2, 1, 4]);
     }
 
     /// What PinballY writes: no XML header, the characters of Windows, short media names with a title, paths

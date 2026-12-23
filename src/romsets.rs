@@ -32,6 +32,11 @@ fn sets() -> &'static HashMap<&'static str, Set> {
     })
 }
 
+/// Whether 'rom' (lower case) is a set of PinMAME
+pub fn known(rom: &str) -> bool {
+    sets().contains_key(rom)
+}
+
 /// The zips a ROM needs, if that is not just the zip with its name
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Zips {

@@ -42,7 +42,7 @@ fn scan_music(tables: &Path) -> HashMap<String, (PathBuf, bool)> {
 }
 
 /// Subfolders of a tables folder that belong to VPX or to all tables, not to one table's DMD
-const COMMON_FOLDERS: [&str; 10] = ["cache", "user", "music", "scripts", "tables", "pinmame", "vpinmame", "altsound", "altcolor", "pupvideos"];
+pub const COMMON_FOLDERS: [&str; 10] = ["cache", "user", "music", "scripts", "tables", "pinmame", "vpinmame", "altsound", "altcolor", "pupvideos"];
 
 impl SourceTable {
     /// The extensions of the companions, e.g. "directb2s ini"
@@ -172,7 +172,7 @@ pub struct Title {
 }
 
 impl Title {
-    fn new(name: &str) -> Option<Self> {
+    pub fn new(name: &str) -> Option<Self> {
         let name = name.to_lowercase();
         let (title, rest) = name.split_at(name.find(['(', '[']).unwrap_or(name.len()));
         let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>();
@@ -188,6 +188,21 @@ impl Title {
             _ => !self.shared,
         }
     }
+}
+
+/// The maker and the year in the name of a table: "Big Game (Stern 1980)", also "Big Game (Stern) (1980)"
+pub fn maker_year(name: &str) -> Option<(String, u16)> {
+    let mut before = String::new();
+    for group in name.split(['(', '[']).skip(1) {
+        let words: Vec<&str> = group.split([')', ']']).next().unwrap_or("").split([' ', ',']).filter(|w| !w.is_empty()).collect();
+        let year = |w: &&str| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit()) && ("1900".."2100").contains(w);
+        if let Some(i) = words.iter().rposition(year) {
+            let maker = if i > 0 { words[..i].join(" ") } else { before };
+            return Some((maker, words[i].parse().ok()?));
+        }
+        before = words.join(" ");
+    }
+    None
 }
 
 /// The games of the database of a frontend, by their file name without .vpx (lower case). The content tells which
@@ -347,7 +362,7 @@ pub fn folder_name(stem: &str) -> String {
 
 /// The media types that can be migrated: Popper's folder, the VPX 10.9 type of medias/(Type) name.ext,
 /// the label of the switch and whether it is on by default
-pub const MEDIA: [(&str, &str, &str, bool); 8] = [
+pub const MEDIA: [(&str, &str, &str, bool); 11] = [
     ("Wheel", "Wheel", "Wheel", true),
     ("PlayField", "Playfield", "Playfield-Video", true),
     ("BackGlass", "Backglass", "Backglass-Video", true),
@@ -356,6 +371,9 @@ pub const MEDIA: [(&str, &str, &str, bool); 8] = [
     ("Audio", "Audio", "Audio", false),
     ("AudioLaunch", "AudioLaunch", "Launch-Audio", false),
     ("Loading", "Loading", "Loading-Video", false),
+    ("GameInfo", "Flyer", "Flyer", false),
+    ("Logo", "Logo", "Logo", false),
+    ("GameHelp", "Help", "Help", false),
 ];
 
 /// The folders of PinballX and PinballY for each entry of MEDIA. A later one only counts for tables that have
@@ -369,11 +387,21 @@ const XML_MEDIA: [&[&str]; MEDIA.len()] = [
     &["Table Audio"],
     &["Launch Audio"],
     &["Loading Videos", "../Loading Videos"],
+    // flyers and instruction cards lie above the systems, a flyer has a folder for each page: the first
+    // page is taken, as there is only one (Flyer) for a table
+    &[
+        "Flyer Images/Front", "../Flyer Images/Front", "Flyer Images/Inside1", "../Flyer Images/Inside1", "Flyer Images/Inside2", "../Flyer Images/Inside2",
+        "Flyer Images/Inside3", "../Flyer Images/Inside3", "Flyer Images/Inside4", "../Flyer Images/Inside4", "Flyer Images/Inside5", "../Flyer Images/Inside5",
+        "Flyer Images/Inside6", "../Flyer Images/Inside6", "Flyer Images/Back", "../Flyer Images/Back",
+    ],
+    // they know no logo of a table (only those of the makers and the systems)
+    &[],
+    &["Instruction Cards", "../Instruction Cards"],
 ];
 
 /// The label of entry 'i' of MEDIA in the current language
 pub fn media_label(i: usize) -> &'static str {
-    const ENGLISH: [&str; 8] = ["Wheel", "Playfield video", "Backglass video", "DMD video", "Topper", "Audio", "Launch audio", "Loading video"];
+    const ENGLISH: [&str; MEDIA.len()] = ["Wheel", "Playfield video", "Backglass video", "DMD video", "Topper", "Audio", "Launch audio", "Loading video", "Flyer", "Logo", "Help"];
     if crate::lang::german() { MEDIA[i].2 } else { ENGLISH[i] }
 }
 
@@ -391,6 +419,38 @@ struct MediaFolder {
     files: HashMap<String, Vec<PathBuf>>,
     /// Title -> the year in the file name, and the name as in 'files'
     titles: HashMap<String, Vec<(Option<String>, String)>>,
+}
+
+impl MediaFolder {
+    /// Several instruction cards of a table are "Name.png", "Name 1.png", "Name 2.png" ...: a table without
+    /// "Name.png" gets its first card. The numbered ones are no titles of their own.
+    fn first_cards(&mut self) {
+        let mut first: HashMap<String, (u32, String)> = HashMap::new();
+        for stem in self.files.keys() {
+            let Some((base, n)) = stem.rsplit_once(' ').and_then(|(b, n)| Some((b.trim_end(), n.parse::<u32>().ok().filter(|n| (1..=32).contains(n))?))) else { continue };
+            let entry = first.entry(base.to_string()).or_insert((n, stem.clone()));
+            if n < entry.0 {
+                *entry = (n, stem.clone());
+            }
+        }
+        for (base, (n, stem)) in first {
+            // "Apollo 13.png" alone is a name with a number
+            let own = self.files.contains_key(&base);
+            if !own && n != 1 {
+                continue;
+            }
+            for names in self.titles.values_mut() {
+                names.retain(|(_, name)| !name.strip_prefix(base.as_str()).is_some_and(|r| r.trim_start().parse::<u32>().is_ok_and(|n| (1..=32).contains(&n))));
+            }
+            if !own {
+                let paths = self.files[&stem].clone();
+                self.files.insert(base.clone(), paths);
+                if let Some(t) = Title::new(&base) {
+                    self.titles.entry(t.key).or_default().push((t.year, base));
+                }
+            }
+        }
+    }
 }
 
 impl MediaIndex {
@@ -426,6 +486,7 @@ pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
                 folders += 1;
             }
             let mut folder = MediaFolder::default();
+            let cards = name.ends_with("Instruction Cards");
             for e in rd.flatten() {
                 if !e.file_type().is_ok_and(|t| t.is_file()) {
                     continue;
@@ -444,6 +505,9 @@ pub fn scan_media(dir: &Path) -> Result<MediaIndex, String> {
                     }
                 }
                 paths.push(p);
+            }
+            if cards {
+                folder.first_cards();
             }
             folder.files.values_mut().for_each(|v| v.sort());
             list.push(folder);

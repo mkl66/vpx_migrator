@@ -43,11 +43,28 @@ Each field shows on its right whether it is usable, e.g. "✔ 812 tables" or "�
 Setup button turns red, and resting the mouse on it shows what is wrong. All entries and
 switches are saved: on Windows in `%APPDATA%\vpx_migrator`, on Linux in `~/.config/vpx_migrator`.
 
+**Profiles:** for several collections (e.g. `SS`, `EM`, `Original`), **"+ New profile"** in the setup adds a further set of
+all paths and switches. It starts as a copy of the current profile; then change its name and the paths that differ. Change between them
+at the top right of the main window. Each profile keeps its own switches; for `EM` you can e.g. turn ROM off. "Delete profile" deletes only these
+settings, no files.
+
+**New versions:** at the start, the program asks GitHub for the number of the newest version. If there is a newer one, this
+is shown at the top below the name of the program; a click opens the download page. Nothing is downloaded or installed
+by itself. **"Tell me about new versions"** in the setup turns this off.
+
 ### 2. What is migrated (switches)
 
 - **Table files:** `.ini`, `.info`, backglass (`.directb2s`), script (`.vbs`), and other files with the name of the table.
 - **PinMAME:** ROM, NVRAM (high scores), AltSound, AltColor.
-- **Media:** wheel, playfield video, backglass video, DMD video, topper, audio, launch audio, loading video.
+- **Media:** wheel, playfield video, backglass video, DMD video, topper, audio, launch audio, loading video, flyer, logo, help.
+  They come from these folders:
+
+  | Media | Popper | PinballX / PinballY | Name in `medias` |
+  |---|---|---|---|
+  | Flyer | `GameInfo` | `Media\Flyer Images\Front` (without a front page: the next one there is) | `(Flyer) <folder>.ext` |
+  | Logo | `Logo` | – (they have no logos of tables) | `(Logo) <folder>.ext` |
+  | Help | `GameHelp` | `Media\Instruction Cards` (of several cards the first one) | `(Help) <folder>.ext` |
+
 - **PuP:** the PuP pack of the table.
 - **DMD:** the folder with the pictures, videos and fonts of **FlexDMD / UltraDMD** (see below).
 - **Music:** the music the script plays with `PlayMusic` (see below).
@@ -83,6 +100,13 @@ be copied, with their names in the target. Anything missing is listed in red (e.
 - The tick box **only news** beside it shows only the light green tables: migrated, but updated in the source or not
   complete. Both filters work together.
 
+**Sorting:** the second line sorts the tables by name, size, year or maker, the arrow beside it turns the order around.
+Year and maker come from the name, e.g. `(Stern 1980)`; tables without them are at the end.
+
+**"Report …"** beside the setup button saves a list of all tables of the profile: status, ROM, the parts and media that are there, and what is
+missing. As `.html` it is a page for the browser with a filter and sorting, as `.csv` a table for Excel. The column
+"Missing" only lists parts whose switch is on.
+
 ### 4. Migrating
 
 **Drag sideways** from a table (or from the selection) to the right:
@@ -90,8 +114,7 @@ be copied, with their names in the target. Anything missing is listed in red (e.
 - onto **"+ New folder"**: each table gets a folder of its own, named after the table;
 - onto an **existing folder**: all dragged tables are copied into that folder.
 
-The same works with the buttons above the list: **"→ New folder"** and **"→ Folder"**. For "→ Folder", first click
-a folder in the right list.
+Instead of dragging, you can also select the tables and click **"+ New folder"**.
 
 **Several tables in one folder** (e.g. the variants of a table):
 - The first table that goes into a folder is its **main table**. Its backglass, `.info` and media are named after
@@ -121,6 +144,13 @@ is new. A **double click** on the table, or the button **"Migrate news (n)"**, c
   tables are then no longer marked as migrated in the source. On a drive without a recycle bin (e.g. a network
   drive), the system deletes for good.
 - **↻** reads the target folder again.
+- **"Check"** examines all folders of the target, also those that did not come from the migrator, and changes nothing:
+  - **Errors (red):** damaged table files; tables whose ROM or base ROM is not in `pinmame/roms`. Only ROMs that PinMAME
+    knows are reported; EM and original tables often have a name of their own in the script.
+  - **Notes (yellow):** folders without a table, files and media that belong to no table of the folder (e.g. of an old
+    version), the same table in several folders, and leftovers of interrupted copies.
+
+  A click on a folder shows what is in it.
 
 ### 7. Status line and log (bottom)
 

@@ -26,7 +26,7 @@ use crate::script::ScriptInfo;
 use std::path::PathBuf;
 
 /// Which parts of a table are migrated (the .vpx always)
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Options {
     pub ini: bool,
     pub info: bool,
@@ -70,7 +70,7 @@ impl Options {
             ("opt_flexdmd", &mut self.flex),
             ("opt_music", &mut self.music),
         ];
-        const KEYS: [&str; MEDIA.len()] = ["media_wheel", "media_playfield", "media_backglass", "media_dmd", "media_topper", "media_audio", "media_audiolaunch", "media_loading"];
+        const KEYS: [&str; MEDIA.len()] = ["media_wheel", "media_playfield", "media_backglass", "media_dmd", "media_topper", "media_audio", "media_audiolaunch", "media_loading", "media_flyer", "media_logo", "media_help"];
         for (k, v) in KEYS.into_iter().zip(self.media.iter_mut()) {
             f.push((k, v));
         }
