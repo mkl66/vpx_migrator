@@ -17,7 +17,8 @@ Lade das ZIP für dein System von der Seite [Releases](../../releases) herunter,
 
 - **Windows:** `vpx_migrator.exe`. Eine Installation ist nicht nötig. Das Programm ist nicht signiert; Windows
   SmartScreen kann beim ersten Start warnen („Weitere Informationen“ → „Trotzdem ausführen“).
-- **Linux:** `vpx_migrator`. Falls nötig, vorher mit `chmod +x vpx_migrator` ausführbar machen.
+- **Linux:** `vpx_migrator`. Falls nötig, vorher mit `chmod +x vpx_migrator` ausführbar machen. Nötig sind glibc 2.39
+  oder neuer (`ldd --version`), z. B. Debian 13 oder Ubuntu 24.04, und eine grafische Oberfläche.
 
 Die Sprache stellst du **rechts oben** ein (English / Deutsch). Beim ersten Start gilt die Sprache des Systems.
 Daneben wählst du das Aussehen: **Dunkel** oder **Hell** (gebürstetes Aluminium), **Blau** oder **Grün** (eloxiertes Aluminium).

@@ -17,7 +17,8 @@ Download the zip for your system from the [Releases](../../releases) page, unpac
 
 - **Windows:** `vpx_migrator.exe`. No installation is needed. The program is not signed, so Windows SmartScreen
   may warn at the first start ("More info" → "Run anyway").
-- **Linux:** `vpx_migrator`. If needed, make it executable first with `chmod +x vpx_migrator`.
+- **Linux:** `vpx_migrator`. If needed, make it executable first with `chmod +x vpx_migrator`. It needs glibc 2.39 or
+  newer (`ldd --version`), e.g. Debian 13 or Ubuntu 24.04, and a graphical desktop.
 
 The language is chosen at the **top right** (English / Deutsch). The first start uses the language of the system.
 Beside it you choose the look: **Dark** or **Light** (brushed aluminium), **Blue** or **Green** (anodized aluminium).

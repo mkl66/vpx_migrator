@@ -23,7 +23,9 @@ jobs:
           - os: windows-latest
             platform: windows-x64
             exe: vpx_migrator.exe
-          - os: ubuntu-latest
+          # not ubuntu-latest: a program needs at least the glibc it was built with. Ubuntu 24.04 has 2.39, so
+          # it also runs on Debian 13 (2.41); that of Ubuntu 26.04 needs 2.43
+          - os: ubuntu-24.04
             platform: linux-x64
             exe: vpx_migrator
     runs-on: ${{ matrix.os }}
@@ -35,6 +37,13 @@ jobs:
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
+        with:
+          # programs built on another image may not run here
+          key: ${{ matrix.os }}
+
+      - name: Install the libraries for the build
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq libfontconfig1-dev
 
       - name: Read the version
         shell: bash
@@ -42,6 +51,15 @@ jobs:
 
       - name: Build
         run: cargo build --release --locked
+
+      - name: Check the glibc it needs
+        if: runner.os == 'Linux'
+        run: |
+          needs=$(objdump -T "target/release/${{ matrix.exe }}" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -Vu | tail -n 1)
+          echo "needs glibc $needs"
+          if [ -z "$needs" ] || [ "$(printf '%s\n' "$needs" 2.39 | sort -V | tail -n 1)" != "2.39" ]; then
+            echo "This is newer than 2.39"; exit 1
+          fi
 
       - name: Pack
         shell: bash
