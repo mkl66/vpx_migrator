@@ -6,8 +6,9 @@
 
 Bringt eine Tischsammlung von Visual Pinball X 10.8, bei der alle Tische in einem Ordner liegen und mit PinUP Popper,
 PinballX oder PinballY verwaltet werden, in das **Layout von VPX 10.9 mit einem Ordner pro Tisch**. Mit jedem Tisch kopiert das Programm
-Backglass, `.ini`, `.info`, ROM, NVRAM, AltSound, AltColor/Serum, PuP-Pack und Frontend-Medien. Jede Datei bekommt
-den Namen und den Platz, den VPX 10.9 erwartet.
+Backglass, `.ini`, ROM, NVRAM, AltSound, AltColor/Serum, PuP-Pack und Frontend-Medien. Jede Datei bekommt
+den Namen und den Platz, den VPX 10.9 erwartet. Was bisher nur in den Datenbanken des Frontends und von VPin Studio
+stand, kommt in die `.info`-Datei des Tisches.
 
 Die Quelle wird nur gelesen. Der Migrator kopiert; er verschiebt nichts und ändert nichts an der alten Sammlung.
 
@@ -39,6 +40,7 @@ solange Quell- oder Zielordner noch fehlen. Jede Änderung wirkt sofort; Escape 
 | **Frontend-Medien** | **Popper:** der Ordner mit `Wheel`, `PlayField`, `BackGlass`, … (z. B. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** der Ordner mit `Wheel Images`, `Table Videos`, `Backglass Videos`, … (z. B. `Media\Visual Pinball`, PinballY: meist `Media\Visual Pinball X`). Hat ein Tisch dort ein Bild, aber kein Video, wird das Bild kopiert. Auch ähnlich benannte Medien werden gefunden, z. B. `Big Game.png` für `Big Game (Stern 1980)` |
 | **PinMAME-Ordner** | Der Ordner mit `roms`, `nvram`, `altsound`, `altcolor` und `VPMAlias.txt`. Leer lassen, um `VPinMAME` neben der VPX-Exe zu nehmen |
 | **PuP-Videos** | Poppers Ordner `PUPVideos` mit den PuP-Packs |
+| **VPin-Studio-Ordner** | Die Installation von VPin Studio (mit `resources\vpin-studio.db`), wenn du es benutzt. Seine Daten kommen in die `.info` |
 
 Rechts neben jedem Feld steht, ob es brauchbar ist, z. B. „✔ 812 Tische“ oder „✖ Ordner nicht gefunden“. Stimmt ein
 Pfad nicht, wird der Setup-Knopf rot, und die Maus darauf zeigt, was falsch ist. Alle
@@ -57,16 +59,24 @@ oder installiert. Im Setup lässt sich das mit **„Auf neue Versionen hinweisen
 ### 2. Was migriert wird (Schalter)
 
 - **Tischdateien:** `.ini`, `.info`, Backglass (`.directb2s`), Script (`.vbs`) und weitere Dateien mit dem Namen des Tisches.
+  Die `.info` wird nicht nur kopiert: siehe [„Die .info-Datei“](#die-info-datei).
 - **PinMAME:** ROM, NVRAM (Highscores), AltSound, AltColor.
 - **Medien:** Wheel, Playfield-Video, Backglass-Video, DMD-Video, Topper, Audio, Launch-Audio, Loading-Video, Flyer, Logo, Help.
   Sie kommen aus diesen Ordnern:
 
-  | Medien | Popper | PinballX / PinballY | Name in `medias` |
+  | Medien | Popper | PinballX / PinballY | Name in `medias` (Standard) |
   |---|---|---|---|
   | Flyer | `GameInfo` | `Media\Flyer Images\Front` (ohne Vorderseite: die nächste vorhandene Seite) | `(Flyer) <Folder>.ext` |
   | Logo | `Logo` | – (dort gibt es keine Logos von Tischen) | `(Logo) <Folder>.ext` |
   | Help | `GameHelp` | `Media\Instruction Cards` (bei mehreren Karten die erste) | `(Help) <Folder>.ext` |
 
+  **Namen der Medientypen:** Die Dokumentation von VPX 10.9 legt die Namen in den Klammern noch nicht fest. **„Medien-Namen …“**
+  im Setup öffnet ein Fenster, in dem du sie für jeden Medientyp selbst bestimmst; sie gelten für alle Profile.
+  - **„Namen der VPX-Doku“** trägt die Namen ein, die das Frontend von VPX zurzeit benutzt: `ScoreView` für das DMD-Video,
+    `GameInfo` für den Flyer und `GameHelp` für die Help-Karte. **„Standard“** stellt die Namen dieses Programms wieder her.
+  - Töne müssen mit `Audio` beginnen, sonst spielt VPX sie nicht ab. Das Fenster warnt davor.
+  - Auf Wunsch werden auch die Medien umbenannt, die schon in den Zielordnern aller Profile liegen. Gibt es dort bereits eine
+    Datei mit dem neuen Namen, bleiben beide, und das Protokoll nennt sie.
 - **PuP:** der PuP-Pack des Tisches.
 - **DMD:** der Ordner mit den Bildern, Videos und Schriften von **FlexDMD / UltraDMD** (siehe unten).
 - **Musik:** die Musik, die das Script mit `PlayMusic` spielt (siehe unten).
@@ -142,7 +152,7 @@ Werden mehrere Tische auf einmal migriert, kann die Antwort für alle gelten.
 
 ### 5. Aktualisieren
 
-Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün** (eine neuere `.info`-Datei zählt nicht). Sein Tooltip zeigt, was neu ist. Ein
+Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün** (bei der `.info` zählt nur, wenn sie oder Felder darin fehlen). Sein Tooltip zeigt, was neu ist. Ein
 **Doppelklick** auf den Tisch oder der Knopf **„Neues migrieren (n)“** kopiert nur die neuen und geänderten Dateien.
 
 ### 6. Ziel-Folder (rechts)
@@ -211,6 +221,27 @@ Gesucht wird im Ordner `music` im Source-Table-Folder, dann in den zwei Ordnern 
 VPX-Installation) und zuletzt in den `music`-Ordnern neben dem Source-Table-Folder, wie in Sammlungen, die in `Original`,
 `EM`, `SS` … sortiert sind. Spielt ein Script Musik, die nicht da ist, steht das im Tooltip. Musik, die mehrere Tische
 benutzen, wird für jeden von ihnen kopiert.
+
+## Die .info-Datei
+
+Mit dem Schalter `.info` bekommt **jeder Tisch** im Ziel eine `.info`-Datei, auch wenn die Quelle keine hat. Das ist die Datei, die
+VPX 10.9 und seine Frontends lesen, damit sie keine eigene Datenbank brauchen. Zusammengesetzt wird sie aus der `.info` neben dem
+Quell-Tisch, der Datenbank des Frontends, VPin Studio und, wenn sonst nichts bekannt ist, dem Dateinamen und dem Script.
+
+| Abschnitt | Inhalt |
+|---|---|
+| `Info` | Titel, Hersteller, Jahr, Typ, Themen, Autoren, ROM, Beschreibung, IPDB- und VPS-Nummer |
+| `User` | Bewertung (0–10), Favorit, letzter Start (UTC), Anzahl der Starts, Spielzeit und Tags |
+| `VPX` | schreibt VPX selbst; der Migrator ändert ihn nicht |
+| `PinUP` | alles, was Popper über den Tisch weiß: alle ausgefüllten Felder, Statistik, Notizen, Regeln und Playlisten. Bei PinballX und PinballY heißt der Abschnitt `PinballX` bzw. `PinballY` und enthält auch `Statistics.ini` bzw. `GameStats.csv` |
+| `VPinStudio` | die Angaben von VPin Studio zum Tisch, der Highscore mit seinem Verlauf (als Text) und der Eintrag der VPS-Datenbank |
+
+- Was in `Info` und `User` schon steht, **bleibt**; nur Lücken werden gefüllt. Die Abschnitte der Datenbanken folgen den Datenbanken.
+- Von Hand angelegte Popper-Playlisten werden auch zu Tags, nach denen VPX filtern kann. Playlisten aus einer Abfrage stehen nur im
+  Abschnitt `PinUP`; solche mit Zufall oder Begrenzung („Just Added“) fehlen.
+- Nennen Popper und VPin Studio verschiedene VPS-Einträge, gilt der, dessen Name zum Tisch passt, sonst der von Popper.
+- Eine `.info`, die schon im Ziel liegt, wird ergänzt und nie ersetzt. Fehlen darin Felder, wird der Tisch hellgrün.
+- Aus VPin Studio kommen nur Angaben zum Tisch: keine Spieler, Zugangsdaten, Wettbewerbe oder Vorlagen für Highscore-Karten.
 
 ## Das Layout im Ziel
 

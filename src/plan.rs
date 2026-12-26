@@ -5,7 +5,7 @@
 //! Table Name (Manufacturer Year)/
 //!     Table Name (Manufacturer Year).vpx        the table (keeps its file name)
 //!     <table file>.ini / .vbs                   named after the table file
-//!     <folder>.directb2s / .info                named after the folder
+//!     <folder>.directb2s / .info                named after the folder (the .info is made, see info.rs)
 //!     pinmame/roms/<rom>.zip
 //!     pinmame/nvram/<rom>.nv
 //!     pinmame/altcolor/<rom>/                   PinMAME colorization (pin2dmd .pal/.vni/.pac)
@@ -114,6 +114,8 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// The ROM aliases the table needs in pinmame/alias.txt
     pub aliases: Vec<crate::alias::Alias>,
+    /// The .info: not copied, but put together from the one in the source and the databases
+    pub info: Option<crate::info::Work>,
 }
 
 impl Plan {
@@ -133,6 +135,9 @@ pub struct Sources<'a> {
     pub media: Option<&'a MediaIndex>,
     pub pinmame: Option<&'a PinMame>,
     pub pup: Option<&'a PupIndex>,
+    pub studio: Option<&'a std::sync::Arc<crate::studio::Studio>>,
+    /// The names of the media types; None: the standard ones
+    pub names: Option<&'a crate::media_names::Names>,
 }
 
 /// The files of table 't' for its folder named 'folder', as its main table ('main') or a side table
@@ -152,7 +157,7 @@ pub fn wheel(t: &SourceTable, game: Option<&Game>, media: Option<&MediaIndex>) -
 }
 
 pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options) -> Plan {
-    let Sources { game, script, media, pinmame, pup } = src;
+    let Sources { game, script, media, pinmame, pup, studio, names } = src;
     let mut items = Vec::new();
     let mut missing = Vec::new();
     let mut notes = Vec::new();
@@ -177,7 +182,6 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
                     add(Kind::Side, c.clone(), format!("{own}.directb2s").into());
                 }
             }
-            "info" if o.info => add(Kind::Side, c.clone(), format!("{own}.info").into()),
             "ini" => {
                 has_ini = true;
                 if o.ini {
@@ -185,11 +189,16 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
                 }
             }
             "vbs" if o.vbs => add(Kind::Side, c.clone(), format!("{}.vbs", t.stem).into()),
+            // the .info is made, see below
             "info" | "vbs" => {}
             _ if o.other => add(Kind::Side, c.clone(), file_name(c)),
             _ => {}
         }
     }
+    let info = o.info.then(|| {
+        let there = t.companions.iter().find(|c| c.extension().is_some_and(|e| e.eq_ignore_ascii_case("info")));
+        crate::info::Work::new(format!("{own}.info").into(), there.cloned(), &t.stem, script.and_then(|s| s.rom.as_deref()), game, studio)
+    });
     if o.b2s && !has_b2s {
         missing.push(tr!("no backglass (.directb2s)", "kein Backglass (.directb2s)").into());
     }
@@ -309,7 +318,8 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
             None => missing.push(tr!("Media: frontend media folder missing", "Medien: Ordner der Frontend-Medien fehlt").into()),
             Some(m) => {
                 let keys = media_keys(t, game);
-                for (i, (_, vpx_type, ..)) in MEDIA.iter().enumerate() {
+                for (i, (_, standard, ..)) in MEDIA.iter().enumerate() {
+                    let prefix = crate::media_names::prefix(names.map_or(standard, |n| &n[i]));
                     let label = crate::scan::media_label(i);
                     if !o.media[i] {
                         continue;
@@ -320,13 +330,13 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
                     }
                     for f in files {
                         let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                        add(Kind::Media, f.clone(), PathBuf::from("medias").join(format!("({vpx_type}) {own}.{ext}")));
+                        add(Kind::Media, f.clone(), PathBuf::from("medias").join(format!("{prefix}{own}.{ext}")));
                     }
                 }
             }
         }
     }
-    Plan { items, missing, notes, aliases }
+    Plan { items, missing, notes, aliases, info }
 }
 
 /// The files to copy: folders are replaced by the files in them. (from, to) -> (from, to)
@@ -354,7 +364,6 @@ pub struct Change {
 
 /// What is new in the source since a table was migrated: files of the plan (src, absolute dst;
 /// folders are looked into) that are missing in the target, or differ in size, or are newer in the source.
-/// The .info of a table only counts when it is missing: programs write it again and again.
 pub fn changed(files: &[(PathBuf, PathBuf)]) -> Vec<Change> {
     let mut out = Vec::new();
     for (item, pair) in files.iter().enumerate() {
@@ -362,7 +371,6 @@ pub fn changed(files: &[(PathBuf, PathBuf)]) -> Vec<Change> {
             let Ok(s) = src.metadata() else { continue };
             let missing = match dst.metadata() {
                 Err(_) => true,
-                Ok(_) if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("info")) => continue,
                 Ok(d) => {
                     let newer = match (s.modified(), d.modified()) {
                         // a little tolerance for file systems with coarse times

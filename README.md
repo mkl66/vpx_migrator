@@ -6,8 +6,9 @@
 
 VPX Migrator converts a Visual Pinball X 10.8 table collection managed with PinUP Popper, PinballX or PinballY,
 with all tables in a single folder, to the **VPX 10.9 layout, where every table has its own folder**. For each table, it copies
-everything that belongs to it: the backglass, `.ini` and `.info` files, the ROM and NVRAM, AltSound, AltColor/Serum,
+everything that belongs to it: the backglass, the `.ini` file, the ROM and NVRAM, AltSound, AltColor/Serum,
 the PuP pack and the frontend media. Each file is renamed and placed where VPX 10.9 expects to find it.
+What only the databases of the frontend and of VPin Studio knew goes into the `.info` file of the table.
 
 The source is only read. The migrator copies, and it never moves or changes anything in the old collection.
 
@@ -39,6 +40,7 @@ the source or the target folder is not entered yet. Every change works at once; 
 | **Frontend media** | **Popper:** the folder with `Wheel`, `PlayField`, `BackGlass`, … (e.g. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** the folder with `Wheel Images`, `Table Videos`, `Backglass Videos`, … (e.g. `Media\Visual Pinball`, PinballY: usually `Media\Visual Pinball X`). If a table has a picture but no video there, the picture is copied. Media whose names are only alike are found too, e.g. `Big Game.png` for `Big Game (Stern 1980)` |
 | **PinMAME folder** | The folder with `roms`, `nvram`, `altsound`, `altcolor` and `VPMAlias.txt`. Leave it empty to use `VPinMAME` beside the VPX exe |
 | **PuP videos** | Popper's `PUPVideos` folder with the PuP packs |
+| **VPin Studio folder** | The installation of VPin Studio (with `resources\vpin-studio.db`), if you use it. Its data goes into the `.info` |
 
 Each field shows on its right whether it is usable, e.g. "✔ 812 tables" or "✖ folder not found". If a path is wrong, the
 Setup button turns red, and resting the mouse on it shows what is wrong. All entries and
@@ -56,16 +58,24 @@ by itself. **"Tell me about new versions"** in the setup turns this off.
 ### 2. What is migrated (switches)
 
 - **Table files:** `.ini`, `.info`, backglass (`.directb2s`), script (`.vbs`), and other files with the name of the table.
+  The `.info` is more than a copy: see ["The .info file"](#the-info-file).
 - **PinMAME:** ROM, NVRAM (high scores), AltSound, AltColor.
 - **Media:** wheel, playfield video, backglass video, DMD video, topper, audio, launch audio, loading video, flyer, logo, help.
   They come from these folders:
 
-  | Media | Popper | PinballX / PinballY | Name in `medias` |
+  | Media | Popper | PinballX / PinballY | Name in `medias` (standard) |
   |---|---|---|---|
   | Flyer | `GameInfo` | `Media\Flyer Images\Front` (without a front page: the next one there is) | `(Flyer) <folder>.ext` |
   | Logo | `Logo` | – (they have no logos of tables) | `(Logo) <folder>.ext` |
   | Help | `GameHelp` | `Media\Instruction Cards` (of several cards the first one) | `(Help) <folder>.ext` |
 
+  **Names of the media types:** the documentation of VPX 10.9 does not fix the names in the brackets yet. **"Media names ..."** in
+  the setup opens a window where you choose them for each media type; they count for all profiles.
+  - **"Names of the VPX documentation"** fills in the names the frontend of VPX uses at the moment: `ScoreView` for the DMD video,
+    `GameInfo` for the flyer and `GameHelp` for the help card. **"Standard"** brings back the names of this program.
+  - Sounds must begin with `Audio`, else VPX does not play them. The window warns of that.
+  - If you like, the media already in the target folders of all profiles are renamed too. When there is a file with the
+    new name already, both stay, and the log names them.
 - **PuP:** the PuP pack of the table.
 - **DMD:** the folder with the pictures, videos and fonts of **FlexDMD / UltraDMD** (see below).
 - **Music:** the music the script plays with `PlayMusic` (see below).
@@ -139,7 +149,7 @@ tables are moved at once, the answer can apply to all of them.
 
 ### 5. Updating
 
-When something is new in the source after the migration, the table turns **light green** (a newer `.info` file does not count). Its tooltip lists what
+When something is new in the source after the migration, the table turns **light green** (the `.info` only counts when it, or fields in it, are missing). Its tooltip lists what
 is new. A **double click** on the table, or the button **"Migrate news (n)"**, copies only the new and changed files.
 
 ### 6. Target folders (right)
@@ -209,6 +219,27 @@ The music is looked for in the folder `music` inside the source folder, then in 
 folder of the VPX installation), and at last in the `music` folders of the folders beside the source folder, as in
 collections sorted into `Original`, `EM`, `SS` … If a script plays music that is not there, the tooltip says so.
 Music used by several tables is copied for each of them.
+
+## The .info file
+
+With the switch `.info`, **every table** gets an `.info` file in the target, even when the source has none. It is the file VPX 10.9 and
+its frontends read, so that they need no database of their own. It is put together from the `.info` beside the source table, the
+database of the frontend, VPin Studio and, when nothing else is known, the file name and the script.
+
+| Section | Content |
+|---|---|
+| `Info` | title, maker, year, type, themes, authors, ROM, description, numbers in the IPDB and the VPS database |
+| `User` | rating (0–10), favorite, last start (UTC), number of starts, time played and tags |
+| `VPX` | written by VPX itself; the migrator does not change it |
+| `PinUP` | all that Popper knows of the table: every filled field, statistics, notes, rules and playlists. With PinballX and PinballY the section is called `PinballX` or `PinballY` and also has what is in `Statistics.ini` or `GameStats.csv` |
+| `VPinStudio` | what VPin Studio knows of the table, the high score with its history (as text), and the entry of the VPS database |
+
+- What `Info` and `User` already say **stays**; only gaps are filled. The sections of the databases follow the databases.
+- Popper playlists made by hand also become tags, which VPX can filter by. Playlists made by a query are only in the section
+  `PinUP`; those with a random choice or a limit ("Just Added") are left out.
+- When Popper and VPin Studio name different VPS entries, the one whose name fits the table counts, else that of Popper.
+- An `.info` that is already in the target is completed, never replaced. When fields are missing in it, the table turns light green.
+- Only what VPin Studio knows of tables is taken: no players, credentials, competitions or templates of high score cards.
 
 ## The layout in the target
 

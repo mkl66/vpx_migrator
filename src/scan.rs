@@ -157,6 +157,8 @@ pub struct Game {
     pub rom: String,
     /// PinballX also shows media whose name is only alike; none for Popper, which wants the exact name
     pub title: Option<Title>,
+    /// All it says of the table, for the .info
+    pub facts: Option<std::sync::Arc<crate::info::Facts>>,
 }
 
 /// The title of a game, to find media whose name is only alike: the demo media of PinballX for "Big Game (Stern 1980)"
@@ -214,19 +216,20 @@ pub fn read_games(db: &Path) -> Result<HashMap<String, Game>, String> {
     if !start.starts_with(b"SQLite format 3") && start.iter().any(|b| !b.is_ascii_whitespace()) && db.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
         read_xml_folder(db)
     } else {
-        read_popper(db)
+        crate::popper::read(db)
     }
 }
 
 /// The games of an XML file of PinballX or PinballY, and those of the other XML files beside it (a system can have
 /// several lists). What the chosen file says goes first.
 fn read_xml_folder(db: &Path) -> Result<HashMap<String, Game>, String> {
-    let mut games = read_xml(db)?;
+    let stats = crate::stats::read(db);
+    let mut games = read_xml(db, &stats)?;
     let mut others: Vec<PathBuf> = db.parent().and_then(|d| std::fs::read_dir(d).ok()).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
     others.retain(|p| p != db && p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")));
     others.sort();
     for p in others {
-        for (stem, game) in read_xml(&p).unwrap_or_default() {
+        for (stem, game) in read_xml(&p, &stats).unwrap_or_default() {
             games.entry(stem).or_insert(game);
         }
     }
@@ -241,7 +244,7 @@ fn read_xml_folder(db: &Path) -> Result<HashMap<String, Game>, String> {
 }
 
 /// The games of one XML file: <menu><game name="file"><description>Title (Maker Year)</description><rom>...</rom></game></menu>
-fn read_xml(db: &Path) -> Result<HashMap<String, Game>, String> {
+fn read_xml(db: &Path, stats: &crate::stats::Stats) -> Result<HashMap<String, Game>, String> {
     let err = |e: String| format!("{}: {e}", db.display());
     let text = escape_ampersands(&decode(&std::fs::read(db).map_err(|e| err(e.to_string()))?));
     let doc = roxmltree::Document::parse(&text).map_err(|e| err(e.to_string()))?;
@@ -250,6 +253,7 @@ fn read_xml(db: &Path) -> Result<HashMap<String, Game>, String> {
         return Err(err(tr!("not a database of PinballX or PinballY", "keine Datenbank von PinballX oder PinballY").into()));
     }
     let mut games = HashMap::new();
+    let pinbally = stats.pinbally || root.descendants().any(|n| ["ipdbid", "title"].contains(&n.tag_name().name().to_lowercase().as_str()));
     for node in root.children().filter(|n| n.tag_name().name().eq_ignore_ascii_case("game")) {
         let field = |name: &str| node.children().find(|n| n.tag_name().name().eq_ignore_ascii_case(name)).and_then(|n| n.text()).unwrap_or_default().trim().to_string();
         let file = node.attributes().find(|a| a.name().eq_ignore_ascii_case("name")).map(|a| a.value().trim()).unwrap_or_default();
@@ -267,10 +271,43 @@ fn read_xml(db: &Path) -> Result<HashMap<String, Game>, String> {
             if let Some(t) = title.as_mut().filter(|t| t.year.is_none()) {
                 t.year = Some(field("year")).filter(|y| !y.is_empty());
             }
-            games.entry(table_key(file)).or_insert(Game { name: media_name(&description), rom: field("rom"), display, title });
+            let mut facts = xml_facts(&node, if pinbally { "PinballY" } else { "PinballX" });
+            facts.title = crate::info::plain_title(&display);
+            stats.add(&mut facts, [&display, &description]);
+            games.entry(table_key(file)).or_insert(Game { name: media_name(&description), rom: field("rom"), display, title, facts: Some(std::sync::Arc::new(facts)) });
         }
     }
     Ok(games)
+}
+
+/// All fields of a game in an XML file
+fn xml_facts(node: &roxmltree::Node, section: &'static str) -> crate::info::Facts {
+    use crate::info::{ipdb, split, year};
+    let mut f = crate::info::Facts { section, ..Default::default() };
+    f.entry.insert("name".into(), node.attributes().find(|a| a.name().eq_ignore_ascii_case("name")).map_or("", |a| a.value().trim()).into());
+    for n in node.children().filter(|n| n.is_element()) {
+        let (name, text) = (n.tag_name().name(), n.text().unwrap_or_default().trim());
+        if text.is_empty() {
+            continue;
+        }
+        crate::info::put(&mut f.entry, name, crate::stats::field(text));
+        match name.to_lowercase().as_str() {
+            "manufacturer" => f.manufacturer = text.into(),
+            "year" => f.year = year(text),
+            "type" => f.kind = text.into(),
+            "theme" => f.themes = split(text, &[",", " - "]),
+            "author" => f.authors = split(text, &[","]),
+            "rom" => f.rom = text.into(),
+            "comment" => f.description = text.into(),
+            "ipdbnr" | "ipdbid" => f.ipdb = ipdb(text),
+            "vpsid" => f.vps = text.into(),
+            "rating" => f.rating = crate::stats::rating(text),
+            "favorite" => f.favorite = crate::stats::yes(text),
+            "tags" => f.tags = split(text, &[","]),
+            _ => {}
+        }
+    }
+    f
 }
 
 /// The characters 0x80 to 0x9f of Windows-1252; the others are the same as in Latin-1
@@ -280,7 +317,7 @@ const WINDOWS_1252: [char; 32] = [
 ];
 
 /// The text of an XML file: UTF-8, UTF-16 with a byte order mark, else Windows-1252 (as PinballY and old tools write it)
-fn decode(bytes: &[u8]) -> String {
+pub fn decode(bytes: &[u8]) -> String {
     let utf16 = |b: &[u8], unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect::<Vec<_>>());
     match bytes {
         [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
@@ -331,26 +368,9 @@ fn media_name(description: &str) -> String {
 }
 
 /// The key of a game: its file name without .vpx, lower case. The database can also have a path (PinballY)
-fn table_key(file: &str) -> String {
+pub fn table_key(file: &str) -> String {
     let file = file.rsplit(['\\', '/']).next().unwrap_or_default().to_lowercase();
     file.strip_suffix(".vpx").map(str::to_string).unwrap_or(file)
-}
-
-/// The games of the Popper database
-fn read_popper(db: &Path) -> Result<HashMap<String, Game>, String> {
-    use rusqlite::{Connection, OpenFlags};
-    let err = |e: rusqlite::Error| format!("{}: {e}", db.display());
-    let con = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
-    let mut stmt = con.prepare("SELECT GameFileName, GameDisplay, ROM, GameName FROM Games").map_err(err)?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))
-        .map_err(err)?;
-    let mut games = HashMap::new();
-    for (file, display, rom, name) in rows.flatten() {
-        let Some(file) = file else { continue };
-        games.insert(table_key(file.trim()), Game { name: name.unwrap_or_default().trim().to_string(), display: display.unwrap_or_default().trim().to_string(), rom: rom.unwrap_or_default().trim().to_string(), title: None });
-    }
-    Ok(games)
 }
 
 /// A folder name made from a table name: no characters Windows forbids, no dot or blank at the end
@@ -360,7 +380,7 @@ pub fn folder_name(stem: &str) -> String {
     if name.is_empty() { "_".into() } else { name.into() }
 }
 
-/// The media types that can be migrated: Popper's folder, the VPX 10.9 type of medias/(Type) name.ext,
+/// The media types that can be migrated: Popper's folder, the type of medias/(Type) name.ext (see media_names.rs),
 /// the label of the switch and whether it is on by default
 pub const MEDIA: [(&str, &str, &str, bool); 11] = [
     ("Wheel", "Wheel", "Wheel", true),
