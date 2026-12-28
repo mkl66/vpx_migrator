@@ -7,7 +7,7 @@ use crate::plan::Options;
 use std::path::Path;
 
 /// The paths of a profile, in the order of the setup window: their names in the settings file
-pub const KEYS: [&str; 8] = ["source", "target", "vpx_exe", "popper_db", "media", "pinmame", "pupvideos", "vpin_studio"];
+pub const KEYS: [&str; 9] = ["source", "target", "vpx_exe", "popper_db", "media", "pinmame", "pupvideos", "vpin_studio", "vpmu_roms"];
 
 pub type Paths = [String; KEYS.len()];
 

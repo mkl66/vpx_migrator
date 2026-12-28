@@ -21,7 +21,7 @@
 //! those of its main table; the other tables get theirs named after their table file. VPX looks
 //! for the files of a table first by the name of its table file, then by the name of its folder.
 
-use crate::scan::{MEDIA, MediaIndex, PinMame, Game, PupIndex, SourceTable};
+use crate::scan::{MEDIA, MediaIndex, PinMame, Game, PupIndex, SourceTable, Vpmu};
 use crate::script::ScriptInfo;
 use std::path::PathBuf;
 
@@ -135,6 +135,8 @@ pub struct Sources<'a> {
     pub media: Option<&'a MediaIndex>,
     pub pinmame: Option<&'a PinMame>,
     pub pup: Option<&'a PupIndex>,
+    /// The ROMs of VPMU, in a folder of their own
+    pub vpmu: Option<&'a Vpmu>,
     pub studio: Option<&'a std::sync::Arc<crate::studio::Studio>>,
     /// The names of the media types; None: the standard ones
     pub names: Option<&'a crate::media_names::Names>,
@@ -156,8 +158,24 @@ pub fn wheel(t: &SourceTable, game: Option<&Game>, media: Option<&MediaIndex>) -
     media?.find(0, &media_keys(t, game), game.and_then(|g| g.title.as_ref())).into_iter().find(picture).cloned()
 }
 
+/// The ROM of a table in the folder of VPMU: its name and its zip. A ROM that PinMAME has is not looked for there.
+/// The name in the script counts first: with that VPMU starts, and the frontend often knows only that of an older game
+pub fn vpmu_rom<'a>(game: Option<&'a Game>, script: Option<&'a ScriptInfo>, pinmame: Option<&PinMame>, vpmu: Option<&'a Vpmu>) -> Option<(String, &'a PathBuf)> {
+    let vpmu = vpmu?;
+    for rom in [script.and_then(|s| s.rom.as_deref()), game.map(|g| g.rom.as_str())].into_iter().flatten().filter(|r| !r.is_empty()) {
+        if pinmame.is_some_and(|pm| pm.rom_found(rom).is_some()) {
+            return None;
+        }
+        let names = pinmame.map_or_else(|| vec![rom.to_string()], |pm| pm.rom_names(rom));
+        if let Some(hit) = names.into_iter().find_map(|n| vpmu.rom_file(&n).map(|f| (n, f))) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
 pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options) -> Plan {
-    let Sources { game, script, media, pinmame, pup, studio, names } = src;
+    let Sources { game, script, media, pinmame, pup, vpmu, studio, names } = src;
     let mut items = Vec::new();
     let mut missing = Vec::new();
     let mut notes = Vec::new();
@@ -207,12 +225,17 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
     }
 
     // the ROM: from the frontend, else from the script (cGameName)
-    let rom = game.map(|g| g.rom.as_str()).filter(|r| !r.is_empty()).or_else(|| script.and_then(|s| s.rom.as_deref()).filter(|r| !r.is_empty()));
+    let big = vpmu_rom(game, script, pinmame, vpmu);
+    if let Some((name, file)) = big.as_ref().filter(|_| o.rom) {
+        add(Kind::Rom, file.to_path_buf(), PathBuf::from("pinmame").join("roms").join(format!("{name}.zip")));
+    }
+    let rom = big.as_ref().map(|(n, _)| n.as_str()).or_else(|| game.map(|g| g.rom.as_str())).filter(|r| !r.is_empty()).or_else(|| script.and_then(|s| s.rom.as_deref()).filter(|r| !r.is_empty()));
     let pinmame_parts = o.rom || o.nvram || o.altsound || o.altcolor;
     if pinmame_parts {
         match (rom, pinmame) {
             (None, _) if game.is_none() && script.is_none() => missing.push(tr!("ROM: table not in the frontend database", "ROM: Tisch nicht in der Frontend-Datenbank").into()),
             (None, _) => {} // a table without ROM (EM, original)
+            (Some(_), None) if big.is_some() => {}
             (Some(_), None) => missing.push(tr!("ROM: PinMAME folder unknown", "ROM: PinMAME-Ordner unbekannt").into()),
             (Some(rom), Some(pm)) => {
                 // with an alias (VPMAlias.txt) PinMAME runs another ROM: its files are looked for under both names
@@ -228,7 +251,7 @@ pub fn plan(t: &SourceTable, folder: &str, main: bool, src: Sources, o: &Options
                         aliases.push((name.to_string(), real));
                     }
                 }
-                if o.rom {
+                if o.rom && big.is_none() {
                     match pm.rom_found(rom) {
                         Some(n) => {
                             for (f, to) in pm.rom_zips(&n) {

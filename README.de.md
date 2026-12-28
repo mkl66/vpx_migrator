@@ -39,6 +39,7 @@ solange Quell- oder Zielordner noch fehlen. Jede Änderung wirkt sofort; Escape 
 | **Frontend-Datenbank** | Die Tischliste deines Frontends mit Anzeigenamen, ROM-Namen und Mediennamen. **Popper:** `PUPDatabase.db`. **PinballX / PinballY:** die XML-Datei des Systems, z. B. `Databases\Visual Pinball\Visual Pinball.xml` (PinballY: meist `Visual Pinball X`); weitere XML-Dateien in ihrem Ordner werden mitgelesen |
 | **Frontend-Medien** | **Popper:** der Ordner mit `Wheel`, `PlayField`, `BackGlass`, … (z. B. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** der Ordner mit `Wheel Images`, `Table Videos`, `Backglass Videos`, … (z. B. `Media\Visual Pinball`, PinballY: meist `Media\Visual Pinball X`). Hat ein Tisch dort ein Bild, aber kein Video, wird das Bild kopiert. Auch ähnlich benannte Medien werden gefunden, z. B. `Big Game.png` für `Big Game (Stern 1980)` |
 | **PinMAME-Ordner** | Der Ordner mit `roms`, `nvram`, `altsound`, `altcolor` und `VPMAlias.txt`. Leer lassen, um `VPinMAME` neben der VPX-Exe zu nehmen |
+| **VPMU-ROMs** | Ein weiterer ROM-Ordner für Tische, die mit VPMU laufen (z. B. Stern SPIKE 2), wenn du diese großen ROMs getrennt von PinMAME aufbewahrst |
 | **PuP-Videos** | Poppers Ordner `PUPVideos` mit den PuP-Packs |
 | **VPin-Studio-Ordner** | Die Installation von VPin Studio (mit `resources\vpin-studio.db`), wenn du es benutzt. Seine Daten kommen in die `.info` |
 
@@ -190,6 +191,16 @@ Ein vollständiges Set hat die Dateien mehrerer Varianten in einem ZIP, z. B. `s
 aber nur ein ZIP mit dem Namen des ROMs oder seines Basis-ROMs. Fehlt `sc_18n11.zip` oder ist es unvollständig, und
 `sc_18.zip` enthält alle nötigen Dateien, kopiert der Migrator es deshalb als `sc_18n11.zip`. Er erkennt so ein ZIP am
 Inhalt, egal wie es heißt. Hat schon das ZIP des Basis-ROMs alle Dateien, wird nur dieses kopiert.
+
+## VPMU und SPIKE-ROMs
+
+Tische mit dem Plugin **VPMU** (Stern SPIKE 2, Remakes von Chicago Gaming u. a.) brauchen ROMs, die mehrere Gigabyte groß sein
+können. Sie dürfen in einem eigenen Ordner liegen: Trage ihn im Setup unter **„VPMU-ROMs“** ein.
+
+- Findet sich die ROM eines Tisches (`cGameName` im Script, sonst der Name aus dem Frontend) nicht im PinMAME-Ordner, sucht das
+  Programm sie dort. Gibt es sie in beiden, gilt die aus dem PinMAME-Ordner.
+- Sie kommt wie jede andere ROM nach `pinmame/roms` im Folder des Tisches. Dort sucht VPMU zuerst.
+- Der Schalter **ROM** gilt auch für diese ROMs. Ohne ihn werden sie nicht kopiert.
 
 ## ROM-Aliase
 

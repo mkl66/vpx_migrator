@@ -39,6 +39,7 @@ the source or the target folder is not entered yet. Every change works at once; 
 | **Frontend database** | The table list of your frontend with the display names, ROM names and media names. **Popper:** `PUPDatabase.db`. **PinballX / PinballY:** the XML file of the system, e.g. `Databases\Visual Pinball\Visual Pinball.xml` (PinballY: usually `Visual Pinball X`); other XML files in its folder are read too |
 | **Frontend media** | **Popper:** the folder with `Wheel`, `PlayField`, `BackGlass`, … (e.g. `PinUPSystem\POPMedia\Visual Pinball X`). **PinballX / PinballY:** the folder with `Wheel Images`, `Table Videos`, `Backglass Videos`, … (e.g. `Media\Visual Pinball`, PinballY: usually `Media\Visual Pinball X`). If a table has a picture but no video there, the picture is copied. Media whose names are only alike are found too, e.g. `Big Game.png` for `Big Game (Stern 1980)` |
 | **PinMAME folder** | The folder with `roms`, `nvram`, `altsound`, `altcolor` and `VPMAlias.txt`. Leave it empty to use `VPinMAME` beside the VPX exe |
+| **VPMU ROMs** | A further ROM folder for tables that run with VPMU (e.g. Stern SPIKE 2), if you keep these large ROMs apart from PinMAME |
 | **PuP videos** | Popper's `PUPVideos` folder with the PuP packs |
 | **VPin Studio folder** | The installation of VPin Studio (with `resources\vpin-studio.db`), if you use it. Its data goes into the `.info` |
 
@@ -188,6 +189,16 @@ A full set has the files of several variants in one zip, e.g. `sc_18.zip` for Sa
 zip with the name of the ROM or of its base. So if `sc_18n11.zip` is missing or incomplete and `sc_18.zip` has all its
 files, the migrator copies it as `sc_18n11.zip`. It finds such a zip by its contents, whatever its name is. If the zip
 of the base ROM already has all files, only that is copied.
+
+## VPMU and SPIKE ROMs
+
+Tables with the plugin **VPMU** (Stern SPIKE 2, remakes by Chicago Gaming and others) need ROMs that can have several gigabytes.
+They may be in a folder of their own: enter it in the setup under **"VPMU ROMs"**.
+
+- When the ROM of a table (`cGameName` in the script, else the name from the frontend) is not in the PinMAME folder, the program
+  looks for it there. If it is in both, the one in the PinMAME folder counts.
+- Like any other ROM, it goes to `pinmame/roms` in the folder of the table. That is where VPMU looks first.
+- The switch **ROM** counts for these ROMs too. Without it, they are not copied.
 
 ## ROM aliases
 

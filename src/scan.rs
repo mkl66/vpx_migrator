@@ -685,6 +685,41 @@ pub fn scan_pinmame(dir: &Path) -> Result<PinMame, String> {
     Ok(PinMame { dir: dir.to_path_buf(), roms_dir, nvram_dir, altsound_dir, altcolor_dir, roms, nvrams, altsound, altcolor, aliases, zips })
 }
 
+/// A further folder with ROMs, for the tables that run with VPMU (Stern SPIKE 2, Chicago Gaming ...). Its ROMs have
+/// several gigabytes each and are often kept apart from those of PinMAME; the zips are not opened
+pub struct Vpmu {
+    /// ROM name (lower case) -> its zip
+    roms: HashMap<String, PathBuf>,
+}
+
+impl Vpmu {
+    pub fn len(&self) -> usize {
+        self.roms.len()
+    }
+    pub fn rom_file(&self, rom: &str) -> Option<&PathBuf> {
+        self.roms.get(&rom.to_lowercase())
+    }
+}
+
+/// Reads the folder with the ROMs of VPMU: the zips in it, else those in its subfolder roms
+pub fn scan_vpmu(dir: &Path) -> Result<Vpmu, String> {
+    if !dir.is_dir() {
+        return Err(trf!("{}: folder not found", "{}: Ordner nicht gefunden", dir.display()));
+    }
+    let zips = |d: &Path| -> Result<HashMap<String, PathBuf>, String> {
+        let rd = std::fs::read_dir(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        Ok(rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")) && p.is_file()).filter_map(|p| Some((p.file_stem()?.to_string_lossy().to_lowercase(), p))).collect())
+    };
+    let mut roms = zips(dir)?;
+    if let Some(sub) = subdir(dir, &["roms", "rom"]).filter(|_| roms.is_empty()) {
+        roms = zips(&sub)?;
+    }
+    if roms.is_empty() {
+        return Err(trf!("{}: no ROMs (.zip)", "{}: keine ROMs (.zip)", dir.display()));
+    }
+    Ok(Vpmu { roms })
+}
+
 /// VPMAlias.txt in the PinMAME folder, in any case of letters
 fn alias_file(dir: &Path) -> Option<PathBuf> {
     let rd = std::fs::read_dir(dir).ok()?;
