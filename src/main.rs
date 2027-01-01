@@ -350,6 +350,32 @@ fn config_file() -> Option<PathBuf> {
     base.map(|b| b.join("vpx_migrator").join("gui.ini"))
 }
 
+/// Whether a target folder is up to date, from what is new for each of its tables (see App::table_news): Some(false) if
+/// one of them has news, Some(true) if all are up to date, None if that is not known or there is no table
+fn folder_state(news: &[Option<&[String]>]) -> Option<bool> {
+    if news.iter().flatten().any(|n| !n.is_empty()) {
+        return Some(false);
+    }
+    (!news.is_empty() && news.iter().all(|n| n.is_some())).then_some(true)
+}
+
+/// The color of a name in the target list, the same as in the source list
+fn state_color(state: Option<bool>) -> Color32 {
+    match state {
+        Some(true) => theme::green(),
+        Some(false) => theme::light_green(),
+        None => theme::strong(),
+    }
+}
+
+/// The lines of a tooltip on what is new in the source
+fn news_lines(ui: &mut egui::Ui, head: &str, news: &[String]) {
+    ui.label(RichText::new(head).color(theme::light_green()));
+    for n in news {
+        ui.label(RichText::new(format!("  {n}")).color(theme::light_green()));
+    }
+}
+
 /// Whether 'p' is a program: an .exe on Windows, an executable file on Linux
 fn is_program(p: &Path) -> bool {
     if !p.is_file() {
@@ -1986,10 +2012,7 @@ impl App {
                             });
                         });
                         if let Some(news) = news {
-                            ui.label(RichText::new(tr!("New in the source since the migration:", "Neu in der Quelle seit der Migration:")).color(theme::light_green()));
-                            for n in news {
-                                ui.label(RichText::new(format!("  {n}")).color(theme::light_green()));
-                            }
+                            news_lines(ui, tr!("New in the source since the migration:", "Neu in der Quelle seit der Migration:"), news);
                             ui.label(RichText::new(tr!("Double click: migrate the news", "Doppelklick: das Neue migrieren")).strong().color(theme::light_green()));
                         }
                         match &placement {
@@ -2236,6 +2259,14 @@ impl App {
                     }
                 }
             }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let hint = |ui: &mut egui::Ui, text: &str, color: Color32| ui.label(RichText::new(text).size(11.0).color(color));
+                hint(ui, tr!("green: complete", "grün: vollständig"), theme::green());
+                hint(ui, tr!("· light green: news in the source", "· hellgrün: Neues in der Quelle"), theme::light_green());
+                hint(ui, tr!("· not colored: not from this source folder", "· ohne Farbe: nicht aus diesem Quellordner"), theme::gray());
+            });
+            let sources: HashMap<String, &SourceTable> = self.sources.iter().map(|t| (links::vpx_name(&t.vpx), t)).collect();
             let row_h = 22.0;
             egui::ScrollArea::vertical().id_salt("targets").auto_shrink([false, false]).show_rows(ui, row_h, rows.len(), |ui, range| {
                 for &(fi, ti) in &rows[range] {
@@ -2260,6 +2291,8 @@ impl App {
                     }
                     match ti {
                         None => {
+                            let news: Vec<Option<&[String]>> = f.tables.iter().map(|t| self.table_news(&sources, &f.path, t)).collect();
+                            let color = state_color(folder_state(&news));
                             let (count, count_color) = match f.tables.len() {
                                 0 => (tr!("empty", "leer").to_string(), theme::orange()),
                                 1 => ("1 VPX".to_string(), theme::gray()),
@@ -2270,7 +2303,7 @@ impl App {
                             let arrow = if f.tables.is_empty() { "▹" } else if open { "▾" } else { "▸" };
                             painter.text(egui::pos2(rect.left() + 6.0, y), egui::Align2::LEFT_CENTER, arrow, font.clone(), theme::orange());
                             let clip = egui::Rect::from_min_max(rect.min, egui::pos2(r.left() - 10.0, rect.max.y));
-                            ui.painter_at(clip).text(egui::pos2(rect.left() + 22.0, y), egui::Align2::LEFT_CENTER, &f.name, font, theme::strong());
+                            ui.painter_at(clip).text(egui::pos2(rect.left() + 22.0, y), egui::Align2::LEFT_CENTER, &f.name, font, color);
                             // the arrow opens the folder, the name selects it
                             let on_arrow = resp.interact_pointer_pos().is_some_and(|p| p.x < rect.left() + 20.0);
                             if !f.tables.is_empty() && (resp.double_clicked() || (resp.clicked() && on_arrow)) {
@@ -2296,24 +2329,42 @@ impl App {
                                 }
                             });
                             if dragging.is_none() {
-                                resp.on_hover_ui(|ui| self.folder_flyover(ui, &f.path));
+                                resp.on_hover_ui(|ui| {
+                                    self.folder_flyover(ui, &f.path);
+                                    for (table, news) in f.tables.iter().zip(&news) {
+                                        match news {
+                                            Some([]) => {}
+                                            Some(news) => news_lines(ui, &trf!("New in the source for {table}:", "Neu in der Quelle für {table}:"), news),
+                                            None => {
+                                                ui.label(RichText::new(trf!("not from this source folder: {table}", "nicht aus diesem Quellordner: {table}")).color(theme::gray()));
+                                            }
+                                        }
+                                    }
+                                });
                             }
                         }
                         Some(ti) => {
                             let table = &f.tables[ti];
-                            painter.text(egui::pos2(rect.left() + 26.0, y), egui::Align2::LEFT_CENTER, "▸", font.clone(), theme::green());
+                            let news = self.table_news(&sources, &f.path, table);
+                            let color = state_color(folder_state(&[news]));
+                            painter.text(egui::pos2(rect.left() + 26.0, y), egui::Align2::LEFT_CENTER, "▸", font.clone(), color);
                             let mut right = rect.right() - 6.0;
                             if f.tables.len() > 1 && self.is_main(&f.path, &table.to_lowercase()) {
                                 let r = painter.text(egui::pos2(right, y), egui::Align2::RIGHT_CENTER, tr!("main table", "Haupttisch"), small.clone(), theme::yellow());
                                 right = r.left() - 8.0;
                             }
                             let clip = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y));
-                            ui.painter_at(clip).text(egui::pos2(rect.left() + 44.0, y), egui::Align2::LEFT_CENTER, table, font, theme::green());
+                            ui.painter_at(clip).text(egui::pos2(rect.left() + 44.0, y), egui::Align2::LEFT_CENTER, table, font, color);
                             if resp.double_clicked() {
                                 launch = Some(f.path.join(table));
                             }
                             if dragging.is_none() {
-                                resp.on_hover_text(tr!("Double click: start with VPX", "Doppelklick: mit VPX starten"));
+                                resp.on_hover_ui(|ui| {
+                                    ui.label(tr!("Double click: start with VPX", "Doppelklick: mit VPX starten"));
+                                    if let Some(news) = news.filter(|n| !n.is_empty()) {
+                                        news_lines(ui, tr!("New in the source since the migration:", "Neu in der Quelle seit der Migration:"), news);
+                                    }
+                                });
                             }
                         }
                     }
@@ -2697,6 +2748,14 @@ impl App {
     /// A migrated table with something new in the source, or with files missing in its folder
     fn has_news(&self, t: &SourceTable) -> bool {
         self.updates.contains_key(&t.stem.to_lowercase()) && self.placement(t).is_some()
+    }
+
+    /// What is new in the source for the table file 'vpx' in a target folder (empty: it is up to date). None if it does
+    /// not come from the source folder in use. 'sources': the source tables by the names of their files
+    fn table_news(&self, sources: &HashMap<String, &SourceTable>, folder: &Path, vpx: &str) -> Option<&[String]> {
+        let t = sources.get(&vpx.to_lowercase())?;
+        self.placement(t).filter(|(f, _)| f == folder)?;
+        Some(self.updates.get(&t.stem.to_lowercase()).map_or(&[], |n| n.as_slice()))
     }
 
     /// Compares the migrated tables with their source in the background, when something changed
@@ -3126,6 +3185,17 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(!cancel.load(Ordering::Relaxed), "flag is reset after a cancel");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn folder_states() {
+        let (new, no): (&[String], &[String]) = (&["x.ini".to_string()], &[]);
+        assert_eq!(folder_state(&[Some(no), Some(no)]), Some(true));
+        // one table that is not up to date counts for the whole folder, also beside one that is not known
+        assert_eq!(folder_state(&[Some(no), Some(new), Some(no)]), Some(false));
+        assert_eq!(folder_state(&[None, Some(new)]), Some(false));
+        // not called complete when it is not known, or empty
+        assert_eq!((folder_state(&[Some(no), None]), folder_state(&[None]), folder_state(&[])), (None, None, None));
     }
 
     #[test]

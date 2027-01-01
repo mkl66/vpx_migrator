@@ -158,6 +158,14 @@ Gibt es nach der Migration Neues in der Quelle, wird der Tisch **hellgrün** (be
 
 ### 6. Ziel-Folder (rechts)
 
+Die Farben sind die gleichen wie bei den Quell-Tischen:
+
+- **grün:** Alle Tische im Folder sind auf dem Stand der Quelle.
+- **hellgrün:** Für mindestens einen Tisch im Folder gibt es in der Quelle Neues. Der Tooltip zeigt, was; im aufgeklappten
+  Folder ist der betroffene Tisch hellgrün.
+- **ohne Farbe:** Der Folder ist leer, oder ein Tisch darin stammt nicht aus dem Quellordner des aktuellen Profils. Ob er
+  aktuell ist, weiß das Programm dann nicht.
+
 - **Bleibt die Maus** auf einem Folder stehen, erscheinen Anzahl und Gesamtgröße aller Dateien darin.
 - **Klick** wählt einen Folder. Der **Pfeil** oder ein **Doppelklick** klappt ihn auf und zeigt seine Tische. In
   einem Folder mit mehreren Tischen ist der Haupttisch markiert.

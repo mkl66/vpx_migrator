@@ -155,6 +155,14 @@ is new. A **double click** on the table, or the button **"Migrate news (n)"**, c
 
 ### 6. Target folders (right)
 
+The colors are the same as in the source tables:
+
+- **green:** all tables in the folder are up to date with the source.
+- **light green:** there is something new in the source for at least one table in the folder. The tooltip shows what; in the
+  opened folder, the table concerned is light green.
+- **not colored:** the folder is empty, or a table in it does not come from the source folder of the current profile. The
+  program then does not know whether it is up to date.
+
 - **Resting the mouse** on a folder shows the number and total size of all files in it.
 - **Click** selects a folder. The **arrow** or a **double click** opens it and shows its tables. In a folder with
   several tables, the main table is marked.
